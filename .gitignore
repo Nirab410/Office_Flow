@@ -1,0 +1,18 @@
+# OfficeFlow ignore rules — generated output, installed dependencies and secrets.
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.log
+.vscode/
+.idea/
+
+# Project-internal docs (not published to GitHub)
+INSTRUCTION/
+/README.md
+OfficeFlow_Gap_Analysis_Report.pdf
