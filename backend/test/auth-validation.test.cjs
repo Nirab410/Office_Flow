@@ -67,10 +67,12 @@ for (const password of [undefined, null, 123, '', 'a'.repeat(14), 'a'.repeat(129
 test('counts Unicode code points for password length and accepts passphrases', () => {
   rejectsField(() => validateNewPassword('🔐'.repeat(8)), 'password');
   assert.equal(validateNewPassword('🔐'.repeat(15)), '🔐'.repeat(15));
-  assert.equal(validateNewPassword('🔐'.repeat(128)), '🔐'.repeat(128));
+  assert.equal(validateNewPassword('🔐'.repeat(18)), '🔐'.repeat(18));
+  rejectsField(() => validateNewPassword('🔐'.repeat(19)), 'password');
   rejectsField(() => validateNewPassword('🔐'.repeat(129)), 'password');
   assert.equal(validateNewPassword('a'.repeat(15)), 'a'.repeat(15));
-  assert.equal(validateNewPassword('a'.repeat(128)), 'a'.repeat(128));
+  assert.equal(validateNewPassword('a'.repeat(72)), 'a'.repeat(72));
+  rejectsField(() => validateNewPassword('a'.repeat(73)), 'password');
 });
 
 test('login normalizes email without trimming or changing a supplied password', () => {
