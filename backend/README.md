@@ -4,13 +4,14 @@ Node.js 24, CommonJS (`require` / `module.exports`), PostgreSQL and Supabase Aut
 The backend owns validation, application profiles, roles and business rules.
 Supabase Auth owns passwords, email confirmation and authentication sessions.
 
-## Current implementation: registration and login
+## Current implementation: registration, login and session services
 
 The registration service calls Supabase Auth and provisions an Employee profile
 in the existing database. Login verifies credentials and application access, then
-supplies a private session to the API layer. Logout, request-session verification,
-session refresh, HTTP endpoints and frontend integration are later steps. The
-React login screen is still a demo.
+supplies a private session to the API layer. Session verification checks Auth,
+database session state and current application access. Logout revokes the current
+session. Normal session refresh, HTTP endpoints and frontend integration remain
+later steps. The React login screen is still a demo.
 
 The previous custom password-hashing implementation has been removed. Application
 code must not hash passwords before sending them to Supabase or insert credentials
@@ -142,10 +143,77 @@ only as a display name; invalid/missing names fall back to `OfficeFlow employee`
 Roles come from the database. Existing profiles, disabled status and roles are
 preserved by the repository's conflict handling.
 
-This login function is not authorization middleware for future requests. Those
-requests must verify the supplied session and current application access.
-Session refresh and logout are the next steps; a cookie or persisted browser
+This login function does not authorize subsequent requests. Use the session
+verification service below for those requests; a cookie or persisted browser
 demo role must not substitute for server verification.
+
+## API teammate: verify sessions and sign out
+
+Create the session service with the existing dependencies and the session repository:
+
+```js
+const { createAuthSessionRepository } = require('./repositories/auth-sessions');
+const { createSessionService } = require('./auth/sessions');
+
+const sessionService = createSessionService({
+  createAuthClient: createSupabaseAuthClient,
+  profiles: createUserProfileRepository({ db }),
+  sessions: createAuthSessionRepository({ db }),
+});
+
+const { user } = await sessionService.verifySession(accessTokenFromCookie);
+// The API middleware can set its trusted request user from this result.
+
+const result = await sessionService.logout({
+  accessToken: accessTokenFromCookie,
+  refreshToken: refreshTokenFromCookie,
+});
+// The API handler must clear both cookies in a finally block, including on errors.
+```
+
+`verifySession(rawAccessToken)` first checks bounded token structure and expiry,
+then calls Supabase `getUser` with that exact token to authenticate it. Parsing
+the JWT is not signature verification; the unverified parsing helper must never
+be used by itself to authorize a request. The verified identity must match the
+token subject. Session/user IDs and roles are never accepted from a request body.
+
+The session's ID and owner must match a row in `auth.sessions`, and `not_after`
+must be absent or in the future. Application profiles are then loaded afresh,
+using the same active-account and role rules as login. Missing profiles are denied
+here; only login recovers profiles after password verification. Deactivation and
+role changes therefore apply on the next verification request. The result is
+only `{ user: { id, name, email, role, active } }`.
+
+Use this check on every protected Node API request. Invalid/expired/revoked tokens
+produce HTTP 401; disabled or unsupported application accounts produce HTTP 403;
+dependency outages produce HTTP 503 instead of falling back to demo access.
+
+`logout({ accessToken, refreshToken })` revokes the current session through the
+SDK's `auth.admin.signOut(userJwt, 'local')`. Despite its SDK namespace, this
+operation calls the ordinary Auth logout endpoint with the user's JWT and the
+publishable key; it does not need a secret/service-role key. The scope is fixed
+to `local`, and unrelated sessions are not targeted. No direct deletes or other
+changes are made to Supabase-managed tables by the database adapter.
+
+If the access token has expired, a valid refresh cookie is used only to obtain
+the credential needed for revocation. Refreshed tokens are never returned to the
+caller or used to grant new application access during logout. Missing or already
+invalid credentials are idempotent; logout returns `{ message: 'Signed out.' }`.
+Without usable credentials, only browser cookies can be cleared: the backend
+cannot identify/revoke an unknown remote session. Pass both cookies for logout.
+
+After a provider revocation response, the service checks that the session is no
+longer active before reporting success. Provider/DB failures remain errors; the
+API still clears local cookies in its finally block. Successful logout makes the
+old token fail later OfficeFlow requests that use `verifySession`, even before
+its JWT expiry. This guarantee applies to the Node API; other clients calling
+Supabase directly need their own appropriate access policies.
+
+The repository reads only session existence, ownership and `not_after`, not
+refresh-token secrets or device details. Project inactivity/single-session policies
+continue to follow Supabase's refresh behavior; row presence alone is not a general
+substitute for all Auth policy checks. A normal session-refresh API will be added
+separately; the fallback here is solely for signing out.
 
 ## Database teammate: existing-schema behavior
 
@@ -196,13 +264,17 @@ cookie handling and generic HTTP 500 responses for unexpected failures.
 
 Automated tests use fake Auth/database dependencies and never register live
 accounts. Config tests also construct the pinned SDK client without contacting
-Auth. Login tests use simulated credentials, roles and sessions. Live signup,
-login and profile persistence still need integration tests after
+Auth. Login/logout/verification tests use simulated credentials, roles and sessions;
+an SDK transport test intercepts logout HTTP calls locally. No live accounts are
+signed in or out by the automated tests. Live signup, login, logout and profile
+persistence still need integration tests after
 configuration and agreement on a dedicated test account. Manual database checks
 remain `node backend/test-db.js` and `node backend/check-table.js`.
 
 References: [Supabase signup](https://supabase.com/docs/reference/javascript/auth-signup),
 [password sign-in](https://supabase.com/docs/reference/javascript/auth-signinwithpassword),
+[verified user](https://supabase.com/docs/reference/javascript/auth-getuser),
+[session lifecycle](https://supabase.com/docs/guides/auth/sessions),
 [user profiles](https://supabase.com/docs/guides/auth/managing-user-data),
 [password storage](https://supabase.com/docs/guides/auth/password-security),
 [password length guidance](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html#implement-proper-password-strength-controls),
