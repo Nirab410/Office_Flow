@@ -1,96 +1,132 @@
 # OfficeFlow backend
 
-This package uses Node.js 24 and CommonJS (`require` / `module.exports`).
-The React frontend at the repository root remains a separate package.
+Node.js 24, CommonJS (`require` / `module.exports`), PostgreSQL and Supabase Auth.
+The backend owns validation, application profiles, roles and business rules.
+Supabase Auth owns passwords, email confirmation and authentication sessions.
 
-## Current implementation
+## Current step: registration
 
-- `config/db.js`: PostgreSQL connection pool using the backend `DATABASE_URL`.
-- `test-db.js` and `check-table.js`: manual, read-only database checks.
-- `auth/validation.js`: registration and login input validation.
-- `auth/passwords.js`: asynchronous password hashing and verification.
-- `lib/app-error.js`: shared business errors for the API layer.
+The registration service calls Supabase Auth and provisions an Employee profile
+in the existing database. Login, logout, session verification, HTTP endpoints
+and frontend integration are later steps. The React login screen is still a demo.
 
-Registration, login, logout, sessions, HTTP routes and frontend integration
-will be implemented in later steps. The frontend still uses demo authentication.
+The previous custom password-hashing implementation has been removed. Application
+code must not hash passwords before sending them to Supabase or insert credentials
+directly into `auth.users`.
 
-## Run the automated backend tests
+## Local setup
 
 From the repository root:
 
 ```sh
+npm --prefix backend ci
 npm --prefix backend test
 ```
 
-For watch mode:
+Copy `backend/.env.example` to `backend/.env` if needed, preserving your existing
+database credentials. Add these values in your private backend environment file:
 
-```sh
-npm --prefix backend run test:watch
+```ini
+DATABASE_URL=your_existing_postgres_connection_string
+SUPABASE_URL=https://your-project-ref.supabase.co
+SUPABASE_PUBLISHABLE_KEY=your_publishable_key
 ```
 
-These suites use Node's built-in test runner and crypto module. They require no
-database credentials or installed backend dependencies. The explicit test path
-keeps the manual database scripts out of automated runs. The frontend Vitest
-runner excludes this package so it runs only its own suites.
+Get the project URL and publishable key from your database teammate or the
+Supabase dashboard's project/API settings. A legacy `SUPABASE_ANON_KEY` is also
+supported. Public signup uses a publishable/anon key; do not supply a secret or
+service-role key. The client factory rejects those key types. These settings
+belong to the same Supabase project as `DATABASE_URL`.
 
-To run the database checks later, install this package's dependencies with
-`npm --prefix backend ci`, configure `backend/.env` from `.env.example`, and run
-the checks with `backend` as the working directory. Keep database credentials
-in the backend environment file.
+Both database and Supabase configuration load `backend/.env` independently of
+the terminal's current directory. Environment values already set by the host
+take precedence. `.env` is ignored by Git; commit only `.env.example`.
+`PORT` in the old template is unused by the current database/auth services.
 
-## Authentication helper contract
+## API teammate: connect the registration service
+
+Use server-owned dependencies, never factories or repositories taken from a
+request body. Create the service during application setup:
 
 ```js
-const { validateRegistrationInput, validateLoginInput } = require('./auth/validation');
-const { hashPassword, verifyPassword } = require('./auth/passwords');
+const db = require('./config/db');
+const { createSupabaseAuthClient } = require('./config/supabase');
+const { createUserProfileRepository } = require('./repositories/user-profiles');
+const { createRegistrationService } = require('./auth/registration');
 
-// requestDetails is the object received by the API layer.
-const details = validateRegistrationInput(requestDetails);
-const passwordHash = await hashPassword(details.password);
-// The future registration service will store passwordHash, not details.password.
+const registration = createRegistrationService({
+  createAuthClient: createSupabaseAuthClient,
+  profiles: createUserProfileRepository({ db }),
+});
+
+// Inside the API handler:
+const result = await registration.register(requestBody);
 ```
 
-- `validateRegistrationInput({ name, email, password })` returns only those three
-  fields. Name whitespace is trimmed; email is trimmed and lowercased. Name is
-  limited to 120 Unicode characters and email to 254 characters. Extra fields,
-  including client-supplied roles, IDs and account status, are excluded.
-- `validateLoginInput({ email, password })` normalizes email and preserves the
-  password exactly. It accepts non-empty existing passwords without applying
-  the new-account minimum length again.
-- New passwords must contain 15–128 Unicode characters. Spaces and Unicode are
-  supported, and passwords are never trimmed or silently truncated. The 15-character
-  minimum follows the [OWASP guidance for accounts without MFA](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html#implement-proper-password-strength-controls).
-- `hashPassword(password)` returns a salted hash string. This uses Node's built-in
-  scrypt with `N=131072`, `r=8`, `p=1`, a random 16-byte salt and a 64-byte key.
-  These are [OWASP's recommended scrypt parameters](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html#scrypt).
-  The asynchronous implementation needs approximately 128 MiB per active hash;
-  the API must limit concurrent authentication requests before exposure.
-- `verifyPassword(password, storedHash)` resolves to a boolean. Hashes use the
-  format `scrypt$131072$8$1$<saltHex>$<keyHex>` and must be stored intact as text.
-  Unsupported or malformed hashes return `false`; stored values cannot raise
-  the work factor. Operational crypto errors propagate to the API error handler.
-  Key comparisons use Node's `timingSafeEqual`.
+Input is `{ name, email, password }`. Names are trimmed; emails are trimmed and
+lowercased; passwords are preserved exactly. Names are limited to 120 characters
+and emails to 254 characters. New passwords need at least 15 Unicode characters
+and at most 72 UTF-8 bytes to stay within bcrypt's input limit. Login validation
+accepts existing non-empty passwords up to 128 Unicode characters without imposing
+the new-password minimum or byte limit. Supabase can apply additional project
+password policies.
 
-Database duplicate-email checks, employee-role assignment, session management,
-login throttling and generic credential-failure responses belong in the next
-service/API steps. Input normalization alone does not guarantee email ownership
-or uniqueness; the database must enforce uniqueness on normalized email.
-Hash comparison alone does not make the whole login flow timing-safe: missing
-accounts will need a dummy password check in the login service.
+Only the validated name is sent as editable signup metadata (`full_name`).
+Client-supplied IDs, roles, account status, redirects and other metadata are ignored.
+Application authorization must use trusted application database roles rather than
+editable user metadata.
 
-## Business errors and the API teammate
-
-`AppError` exposes `code`, a readable `message`, and `fieldErrors`. These contain
-messages rather than submitted password values. The API teammate should translate
-known business errors and return an error body shaped like:
+Successful and duplicate signup requests receive the same result:
 
 ```json
 {
-  "code": "VALIDATION_ERROR",
-  "message": "Please check the submitted details.",
-  "fieldErrors": { "email": "Enter a valid email address of at most 254 characters." }
+  "message": "Registration request received. If email confirmation is required, check your inbox before signing in."
 }
 ```
+
+Use HTTP 202 for this accepted-request response. Supabase may deliberately hide
+whether an account already exists, so this is not a promise that a new account
+was created. No account IDs, raw Auth records or access/refresh tokens appear in
+the response. Even if the project issues a signup session, this step does not
+return it or set a login cookie; the user signs in separately.
+
+The auth client factory creates a fresh client for each registration, with
+persistent sessions, automatic refresh and URL session detection disabled.
+No user session is shared between requests.
+
+## Database teammate: existing-schema behavior
+
+The live schema was inspected on 2026-12-12:
+
+- `public.app_users.id` references `auth.users.id`.
+- Application profiles use `full_name`, `role_id` and `is_active`.
+- The roles table has an `Employee` role; its numeric ID is looked up dynamically.
+- No Auth signup trigger currently creates `app_users` profiles.
+
+`assertEmployeeRole()` checks that the required role exists before signup.
+`ensureEmployeeProfile({ userId, email, name })` inserts only when the supplied
+ID and email match a real Auth identity. An obfuscated duplicate-signup ID cannot
+create a profile. The insert assigns the Employee role and active status on the
+server. A conflict on the profile ID does nothing, preserving existing names,
+roles and deactivated accounts. It never stores passwords or hashes.
+
+No database tables, triggers or policies are changed by this code. The adapter
+uses the server's PostgreSQL connection with parameterized queries. Keep direct
+database credentials private and keep application authorization in the backend.
+If another client exposes application tables through Supabase's Data API, the
+database owner must configure RLS and grants for that access path too.
+
+Auth account creation and profile insertion are separate operations. A profile
+failure returns a service error; the Auth account may already exist. Do not delete
+the account automatically. Login will need to retry idempotent profile provisioning
+after verifying the user. Employee onboarding records in `employees` remain a
+separate workflow.
+
+## Errors and testing
+
+Known `AppError` values expose safe `code`, `message` and `fieldErrors` fields.
+Internal causes are non-enumerable diagnostics for server logging, not response
+payloads. Translate known errors explicitly rather than sending raw provider/DB errors.
 
 | Code | HTTP status |
 | --- | --- |
@@ -99,7 +135,20 @@ known business errors and return an error body shaped like:
 | `FORBIDDEN` | 403 |
 | `NOT_FOUND` | 404 |
 | `CONFLICT` | 409 |
+| `RATE_LIMITED` | 429 |
+| `SERVICE_UNAVAILABLE` | 503 |
 
-The API layer owns request/response handling, cookies, body-size limits,
-throttling and the translation of unexpected failures into generic HTTP 500
-responses. Database functions remain the database teammate's interface.
+The API layer owns request/response handling, body-size limits, rate limiting,
+cookie handling and generic HTTP 500 responses for unexpected failures.
+
+Automated tests use fake Auth/database dependencies and never register live
+accounts. Config tests also construct the pinned SDK client without contacting
+Auth. Live signup and profile persistence still need an integration test after
+configuration and agreement on a dedicated test account. Manual database checks
+remain `node backend/test-db.js` and `node backend/check-table.js`.
+
+References: [Supabase signup](https://supabase.com/docs/reference/javascript/auth-signup),
+[user profiles](https://supabase.com/docs/guides/auth/managing-user-data),
+[password storage](https://supabase.com/docs/guides/auth/password-security),
+[password length guidance](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html#implement-proper-password-strength-controls),
+[bcrypt input limit](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html#input-limits-of-bcrypt).
