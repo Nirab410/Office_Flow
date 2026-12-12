@@ -1,9 +1,83 @@
-# Task backend: validation and permissions
+# Task backend: validation, permissions and creation
 
-This checkpoint implements task input validation and internal permission checks.
-Task persistence, transactions, orchestration and API routes are not implemented
-yet. The frontend still uses demo data. The next backend step will connect these
-rules to PostgreSQL through a task repository and service.
+The backend implements task input validation, internal permission checks and a
+service that creates a task with its initial assignment in one transaction.
+Task listing, editing, status changes and deletion are later checkpoints. The API
+teammate owns HTTP routes and cookies; the frontend still uses demo data.
+
+## API teammate: create and assign a task
+
+Use the database pool and session service from the authentication setup described
+in the backend README. Construct dependencies in application setup, never from
+request data:
+
+```js
+const { createTaskRepository } = require('./repositories/tasks');
+const { createTaskService } = require('./tasks/service');
+
+const taskService = createTaskService({
+  sessions: sessionService,
+  tasks: createTaskRepository({ db }),
+});
+
+// Inside the API handler:
+const result = await taskService.createTask(accessTokenFromCookie, requestBody);
+// Return HTTP 201 with result after the promise succeeds.
+```
+
+Input is `{ title, description, assigneeId, priority, dueDate }`. The raw access
+token comes from the API's cookie handler. The service authenticates it through
+`sessionService.verifySession`; a request cannot supply its own actor, role,
+creator, assigning identity or initial status.
+
+The result is `{ task }`. The task has these fields:
+
+```js
+{
+  id: 41,                             // Numeric tasks.id
+  title: 'Monthly report',
+  description: 'Prepare the report.',
+  createdBy: 'verified-creator-uuid',   // app_users.id
+  priority: 'high',
+  status: 'pending',
+  startDate: null,
+  dueDate: '2026-12-13',
+  assignees: [{ id: 'assignee-user-uuid', name: 'Ayesha' }],
+}
+```
+
+Dates are returned as calendar strings, avoiding conversion through the Node
+server's timezone. The assignee list uses user UUIDs and database display names;
+the internal numeric employee ID is not part of the response. Creation accepts
+one initial assignee, while the array shape accommodates the schema's multiple
+assignment support. The API/frontend teammate should map these fields and the
+status/priority labels when replacing the current demo model.
+
+Before writing, the service rechecks the creator's current database profile and
+role. It resolves the assignee through `employees.user_id`, requiring an active
+application account, an active employee record and a supported role. Missing
+onboarding is a validation error; signup alone does not create an employee record.
+Managers/admins may create work for active onboarded users of any supported role.
+
+Both inserts use one checked-out PostgreSQL client. Shared row locks keep the
+creator's profile/role and assignee's profile/role/employee data stable until the
+transaction finishes. Auth HTTP calls and initial validation happen before the
+transaction. Each SQL statement has a local five-second timeout. The due date
+is checked again before inserting in case a lock wait crosses office midnight.
+
+Assignment failure rolls back task insertion. Any denial or database error
+releases the client; failed rollback removes the connection from the pool.
+The service returns public task data only after COMMIT succeeds.
+
+Session errors retain their safe auth codes. Insufficient creator permissions
+produce `FORBIDDEN` (403); invalid/inactive/unonboarded assignees produce
+`VALIDATION_ERROR` (400) with `fieldErrors.assigneeId`. Unexpected database/provider
+failures produce a safe `SERVICE_UNAVAILABLE` (503), with private diagnostics
+kept in the error's non-enumerable cause.
+
+If the connection fails during COMMIT, the server may not know whether the
+transaction committed. Do not automatically retry creation; request idempotency
+keys are not implemented in this checkpoint.
 
 ## Input rules
 
@@ -14,8 +88,8 @@ form and returns only `{ title, description, assigneeId, priority, dueDate }`.
 - Description: required, trimmed, at most 5,000 Unicode characters. Line breaks
   and tabs are allowed; invalid Unicode and other control characters are rejected.
 - Assignee: a user UUID, normalized to lowercase. This is an `app_users.id`, not
-  a demo ID or the numeric `employees.id`. Account existence, active status and
-  employee onboarding must be checked by the future database service.
+  a demo ID or the numeric `employees.id`. The creation service checks account
+  existence, active status and employee onboarding in the database transaction.
 - Priority: `low`, `medium`, `high` or `urgent`; the corresponding screen labels
   (`Low`, `Medium`, `High`, `Urgent`) are also accepted. Missing priority defaults
   to `medium`.
@@ -25,8 +99,8 @@ form and returns only `{ title, description, assigneeId, priority, dueDate }`.
   stored task. A request-body field with that name has no effect.
 
 IDs, creator/assigner identity, display names, start date, status and audit fields
-are excluded from this form's output. The future creation service must assign
-`pending` status and the authenticated creator on the server.
+are excluded from this form's output. Creation assigns `pending` status and the
+authenticated creator on the server.
 
 `validateTaskStatusInput({ status })` returns only the normalized database status:
 
@@ -49,9 +123,9 @@ Invalid inputs produce `AppError` with `VALIDATION_ERROR` and safe `fieldErrors`
 
 ## Permission rules
 
-These are internal policy helpers, not authentication entry points. The future
-task service must obtain `actor` from `sessionService.verifySession`, and load
-task facts from the database. Never pass a request body, browser demo user, JWT
+These are internal policy helpers, not authentication entry points. The task
+service obtains `actor` from `sessionService.verifySession` and checks database
+facts inside the transaction. Never pass a request body, browser demo user, JWT
 metadata or caller-supplied assignment list as trusted policy input.
 
 | Action | Admin / Manager | HR | Employee |
@@ -87,9 +161,23 @@ Table definitions and constraints were inspected read-only on 2026-12-12:
 - Resolve the submitted assignee UUID through `employees.user_id`. Signup alone
   does not create employee onboarding records. Users of any supported role can
   be assigned work if they have the required active records.
-- The next persistence step must check active records, use parameterized SQL,
-  preserve assignment consistency in transactions and respect the existing
-  start/due-date database constraint.
+- Creation checks active records, uses parameterized SQL and preserves task /
+  assignment consistency in a transaction. Future editing must also respect the
+  existing start/due-date database constraint.
 
-This checkpoint does not change tables, constraints, application records or
-Supabase Auth configuration. Its tests use fixed clocks and simulated users/tasks.
+## Verification
+
+Run `npm --prefix backend test` from the repository root. Automated creation tests
+combine the real repository/service code with simulated Auth and PostgreSQL
+dependencies. They cover permissions, stale role/activation changes, onboarding,
+parameter binding, transaction rollback, broken connection cleanup and uncertain
+commit responses. They do not create live accounts, tasks or assignments.
+
+The four repository SQL statements were also validated against the configured
+database using `EXPLAIN` without `ANALYZE` on 2026-12-12. This checks SQL planning
+against the real schema; it does not execute the inserts or establish a live
+creation test. A live test still needs dedicated manager and onboarded assignee
+accounts. No schema, constraint or Supabase Auth changes were made by this work.
+
+References: [node-postgres transactions](https://node-postgres.com/features/transactions),
+[PostgreSQL row locks](https://www.postgresql.org/docs/current/explicit-locking.html#LOCKING-ROWS).
