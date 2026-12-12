@@ -11,6 +11,10 @@ pagination. Editing supports atomic reassignment while preserving co-assignees.
 Core task service methods are implemented; HTTP/frontend integration and live
 workflow verification remain pending.
 
+The first leave checkpoint provides input validation, permissions and calendar
+calculations in [`leave/README.md`](leave/README.md). Leave persistence, balances
+and approval transactions are the next backend steps.
+
 ## Current implementation: registration, login and session services
 
 The registration service calls Supabase Auth and provisions an Employee profile
