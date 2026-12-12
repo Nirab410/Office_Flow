@@ -4,9 +4,10 @@ Node.js 24, CommonJS (`require` / `module.exports`), PostgreSQL and Supabase Aut
 The backend owns validation, application profiles, roles and business rules.
 Supabase Auth owns passwords, email confirmation and authentication sessions.
 
-Task input validation and permission rules are documented in
-[`tasks/README.md`](tasks/README.md). Task persistence and services are the next
-backend checkpoint.
+Task validation, permission rules and transactional task creation are documented
+in [`tasks/README.md`](tasks/README.md). The creation service verifies the user,
+checks active employee onboarding and saves the task and assignment together.
+Task listing, editing, status changes and deletion remain later checkpoints.
 
 ## Current implementation: registration, login and session services
 
