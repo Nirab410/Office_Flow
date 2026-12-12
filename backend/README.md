@@ -4,11 +4,11 @@ Node.js 24, CommonJS (`require` / `module.exports`), PostgreSQL and Supabase Aut
 The backend owns validation, application profiles, roles and business rules.
 Supabase Auth owns passwords, email confirmation and authentication sessions.
 
-Task validation, permissions, creation, listing, individual lookup and status updates are
-documented in [`tasks/README.md`](tasks/README.md). Creation saves a task and its
-assignment together; reads apply current role/assignment restrictions in SQL,
-with filters and bounded pagination. Status updates lock the task and assignments
-before checking access and writing. Detail editing and deletion remain later checkpoints.
+Task validation, permissions, creation, reading, status updates and editing are
+documented in [`tasks/README.md`](tasks/README.md). Task writes use transactions;
+reads apply current role/assignment restrictions in SQL with filters and bounded
+pagination. Editing supports atomic reassignment while preserving co-assignees.
+Deletion remains the next task checkpoint.
 
 ## Current implementation: registration, login and session services
 

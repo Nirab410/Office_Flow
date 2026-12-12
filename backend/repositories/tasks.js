@@ -84,7 +84,9 @@ function createTaskRepository({ db } = {}) {
 
         async lockVisibleTask({ taskId, scope }) {
           const result = await client.query(`
-            SELECT task.id, task.status
+            SELECT task.id, task.status,
+                   to_char(task.start_date, 'YYYY-MM-DD') AS "startDate",
+                   to_char(task.due_date, 'YYYY-MM-DD') AS "dueDate"
             FROM public.tasks AS task
             WHERE task.id = $1
             AND ($2::uuid IS NULL OR EXISTS (
@@ -118,6 +120,30 @@ function createTaskRepository({ db } = {}) {
           `, [taskId, status, previousStatus]);
           if (result.rowCount !== 1 || result.rows[0]?.id !== taskId) {
             throw new Error('The locked task status was not updated.');
+          }
+        },
+
+        async updateTaskDetails({ taskId, title, description, priority, dueDate }) {
+          const result = await client.query(`
+            UPDATE public.tasks
+            SET title = $2, description = $3, priority = $4, due_date = $5::date,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = $1
+            RETURNING id
+          `, [taskId, title, description, priority, dueDate]);
+          if (result.rowCount !== 1 || result.rows[0]?.id !== taskId) {
+            throw new Error('The locked task details were not updated.');
+          }
+        },
+
+        async removeAssignment({ taskId, assignmentId }) {
+          const result = await client.query(`
+            DELETE FROM public.task_assignments
+            WHERE id = $1 AND task_id = $2
+            RETURNING id
+          `, [assignmentId, taskId]);
+          if (result.rowCount !== 1 || result.rows[0]?.id !== assignmentId) {
+            throw new Error('The locked task assignment was not removed.');
           }
         },
 

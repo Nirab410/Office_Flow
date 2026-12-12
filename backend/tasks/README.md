@@ -2,7 +2,7 @@
 
 The backend implements task input validation, internal permission checks, task
 creation with an initial assignment, filtered/paginated listing, individual
-lookup and status updates. Detail editing and deletion are later checkpoints. The API
+lookup, status updates and editing with reassignment. Deletion is the next checkpoint. The API
 teammate owns HTTP routes and cookies; the frontend still uses demo data.
 
 ## API teammate: create and assign a task
@@ -190,10 +190,73 @@ zero-row updates and inconsistent reloads produce safe `SERVICE_UNAVAILABLE`
 (503) errors and roll back the transaction. Connection errors during COMMIT can
 still leave the outcome uncertain, as described for task creation above.
 
+## API teammate: edit details and reassign
+
+```js
+const result = await taskService.updateTask(
+  accessTokenFromCookie,
+  taskIdFromRoute,
+  requestBody,
+);
+// Return HTTP 200 with result ({ task }) after the promise succeeds.
+```
+
+Send the complete form: `{ title, description, assigneeId, priority, dueDate }`.
+An omitted priority uses the same `medium` default as creation. Managers/admins
+can edit workspace tasks; employees and HR cannot. Creator identity, task status,
+start date, assigning identity and audit fields cannot be supplied by the client.
+Editing/reassignment preserves the task's current status and creator.
+
+The same transaction holds the actor's profile/role, the parent task, existing
+assignments/employee links, and the selected active assignee's profile/role and
+employee record. A missing/inactive/unonboarded target is a validation error.
+All checks finish before detail or assignment writes start.
+
+An overdue task can keep its stored due date while other fields change. A newly
+introduced due date must be today or later in `Asia/Dhaka`, and cannot precede
+the task's stored start date. Dates are checked against the locked task after
+waiting for locks. A caller-supplied `existingDueDate` or `startDate` has no effect.
+
+Reassignment preserves other users' assignments:
+
+- With one current assignee, selecting a different user replaces that assignment.
+- Selecting an already assigned user without a replacement pointer keeps all
+  current assignments, including co-assignees. Unchanged rows keep their original
+  `assigned_by` and `assigned_at` fields.
+- For a shared task, selecting a new user requires `replaceAssigneeId`, the user
+  UUID of the specific existing assignee being replaced. Only that row is removed.
+- If the selected target is already a co-assignee, an explicit replacement removes
+  the old row and keeps the target's existing row without creating duplicates.
+- An unassigned task can receive an active user without a replacement pointer.
+
+An ambiguous replacement or a `replaceAssigneeId` that is no longer assigned
+produces `CONFLICT` (409). Refresh the task/assignment choices before submitting
+again. No task details or assignment rows are changed on this error. The current
+single-assignee demo form needs no extra field for ordinary single-assignee tasks;
+a shared-task interface must provide the explicit replacement choice when needed.
+
+The service updates only title, description, priority, due date and the database
+update timestamp, removes only the selected old assignment, and creates any new
+assignment using the verified manager/admin's UUID. It reloads and checks details,
+status and the expected assignee set before COMMIT. Detail or reassignment failure
+rolls back all changes. Concurrent status updates follow the same parent-first
+lock order, so a former assignee cannot retain update access after reassignment.
+
+Missing tasks produce `NOT_FOUND` (404); invalid fields/assignees produce
+`VALIDATION_ERROR` (400); unsupported roles or disabled accounts produce
+`FORBIDDEN` (403). Unexpected dependency failures, zero-row writes and inconsistent
+reloads produce safe `SERVICE_UNAVAILABLE` (503) errors. The earlier COMMIT
+uncertainty note applies to editing too.
+
 ## Input rules
 
 `validateTaskInput(input, { now, existingDueDate })` validates the full create/edit
 form and returns only `{ title, description, assigneeId, priority, dueDate }`.
+
+`validateTaskEditInput(input)` performs initial form/calendar validation and
+normalizes the optional `replaceAssigneeId` UUID. It deliberately defers the
+past-date policy until the service has locked the stored task. Do not use this
+prevalidation alone as an API write operation.
 
 - Title: required, trimmed, at most 200 Unicode characters, matching `tasks.title`.
 - Description: required, trimmed, at most 5,000 Unicode characters. Line breaks
@@ -273,9 +336,9 @@ Table definitions and constraints were inspected read-only on 2026-12-12:
 - Resolve the submitted assignee UUID through `employees.user_id`. Signup alone
   does not create employee onboarding records. Users of any supported role can
   be assigned work if they have the required active records.
-- Creation checks active records, uses parameterized SQL and preserves task /
-  assignment consistency in a transaction. Future editing must also respect the
-  existing start/due-date database constraint.
+- Creation/editing check active records, use parameterized SQL and preserve task /
+  assignment consistency in a transaction. Editing respects the existing
+  start/due-date database constraint and preserves unrelated assignments.
 
 ## Verification
 
@@ -284,16 +347,18 @@ combine the real repository/service code with simulated Auth and PostgreSQL
 dependencies. They cover permissions, stale role/activation changes, onboarding,
 parameter binding, transaction rollback, broken connection cleanup, uncertain
 commit responses, scoped reads, literal search, cursor pagination, status changes
-and a simulated concurrent manager-cancellation/employee-update race. They do not
-access live accounts, tasks or assignments.
+and simulated concurrent cancellation/update and reassignment/update races. Edit
+tests cover overdue dates, shared assignments, audit preservation, stale replacement
+conflicts and atomic rollback. They do not access live accounts, tasks or assignments.
 
-The nine repository SQL statements were also validated against the configured
+The eleven repository SQL statements were also validated against the configured
 database using `EXPLAIN` without `ANALYZE` on 2026-12-12. This checks SQL planning
 against the real schema; it does not execute the inserts or establish a live
-creation/read/status test. List and lookup queries were checked with four combinations
+creation/read/status/edit test. List and lookup queries were checked with four combinations
 of scope/filter parameters, including workspace reads and restricted employee
 reads. The three status statements were checked with five scope/status combinations,
-including a null previous status. Live tests still need dedicated manager and
+including a null previous status. Editing and the updated task-date lock query were
+checked with four parameter combinations. Live tests still need dedicated manager and
 onboarded assignee accounts.
 No schema, constraint or Supabase Auth changes were made by this work.
 
