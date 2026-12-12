@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { validateTaskInput, validateTaskStatusInput, validateTaskId, validateTaskListInput } = require('../tasks/validation');
+const { validateTaskInput, validateTaskEditInput, validateTaskStatusInput, validateTaskId, validateTaskListInput } = require('../tasks/validation');
 const { AppError, ERROR_CODES } = require('../lib/app-error');
 
 const ID = 'df350f34-70d2-438c-85fa-212c53b6039a';
@@ -132,5 +132,22 @@ test('search text is bounded Unicode and remains literal instead of being interp
   assert.equal(validateTaskListInput({ search: "100%_draft' OR true --" }).search, "100%_draft' OR true --");
   for (const search of [42, null, [], 'bad\u0000value', 'bad\ud800value', '🙂'.repeat(201)]) {
     assert.throws(() => validateTaskListInput({ search }), invalidField('search'));
+  }
+});
+
+test('edit prevalidation accepts a real overdue date but final validation requires the stored overdue date', () => {
+  const form = validateTaskEditInput({ ...input, dueDate: '2026-11-01', existingDueDate: '2026-11-01', status: 'completed' });
+  assert.equal(Object.hasOwn(form, 'existingDueDate'), false);
+  assert.equal(Object.hasOwn(form, 'status'), false);
+  assert.throws(() => validate(form), invalidField('dueDate'));
+  assert.equal(validate(form, { existingDueDate: '2026-11-01' }).dueDate, '2026-11-01');
+  assert.throws(() => validateTaskEditInput({ ...input, dueDate: '2026-02-30' }), invalidField('dueDate'));
+});
+
+test('an explicit replacement selects an existing assignee by strict user UUID', () => {
+  assert.equal(validateTaskEditInput({ ...input, replaceAssigneeId: ID.toUpperCase() }).replaceAssigneeId, ID);
+  assert.equal(Object.hasOwn(validateTaskEditInput(input), 'replaceAssigneeId'), false);
+  for (const replaceAssigneeId of [null, 17, 'employee-1', `${ID}\n`]) {
+    assert.throws(() => validateTaskEditInput({ ...input, replaceAssigneeId }), invalidField('replaceAssigneeId'));
   }
 });

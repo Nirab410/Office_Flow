@@ -56,11 +56,7 @@ function officeToday(now) {
   return today;
 }
 
-/** existingDueDate must come from the stored task, never from a request body. */
-function validateTaskInput(input, { now = Date.now(), existingDueDate } = {}) {
-  requireObject(input);
-  const today = officeToday(now);
-  const fieldErrors = {};
+function readTaskFields(input, fieldErrors) {
   const title = readText(input.title, 'title', 200, TITLE_CONTROLS, fieldErrors);
   const description = readText(input.description, 'description', 5000, DESCRIPTION_CONTROLS, fieldErrors);
   const assigneeId = typeof input.assigneeId === 'string' ? input.assigneeId.toLowerCase() : '';
@@ -69,11 +65,37 @@ function validateTaskInput(input, { now = Date.now(), existingDueDate } = {}) {
   if (!priority) fieldErrors.priority = 'Choose Low, Medium, High or Urgent priority.';
   const dueDate = input.dueDate;
   if (!isCalendarDate(dueDate)) fieldErrors.dueDate = 'Enter a valid due date in YYYY-MM-DD format.';
-  else if (dueDate < today && dueDate !== existingDueDate) fieldErrors.dueDate = 'Due date cannot be in the past.';
-  failIfInvalid(fieldErrors);
-
-  // Identity, status, start date, audit fields and display names are server-owned.
   return { title, description, assigneeId, priority, dueDate };
+}
+
+/** existingDueDate must come from the stored task, never from a request body. */
+function validateTaskInput(input, { now = Date.now(), existingDueDate } = {}) {
+  requireObject(input);
+  const today = officeToday(now);
+  const fieldErrors = {};
+  const values = readTaskFields(input, fieldErrors);
+  if (!fieldErrors.dueDate && values.dueDate < today && values.dueDate !== existingDueDate) {
+    fieldErrors.dueDate = 'Due date cannot be in the past.';
+  }
+  failIfInvalid(fieldErrors);
+  // Identity, status, start date, audit fields and display names are server-owned.
+  return values;
+}
+
+/** Prevalidate editing; the service must recheck dates against the locked stored task. */
+function validateTaskEditInput(input) {
+  requireObject(input);
+  const fieldErrors = {};
+  const values = readTaskFields(input, fieldErrors);
+  if (input.replaceAssigneeId !== undefined) {
+    const id = typeof input.replaceAssigneeId === 'string' ? input.replaceAssigneeId.toLowerCase() : '';
+    if (id.length !== 36 || !UUID_PATTERN.test(id)) {
+      fieldErrors.replaceAssigneeId = 'Choose a valid existing assignee to replace.';
+    }
+    values.replaceAssigneeId = id;
+  }
+  failIfInvalid(fieldErrors);
+  return values;
 }
 
 function validateTaskStatusInput(input) {
@@ -128,4 +150,4 @@ function validateTaskListInput(input = {}) {
   return { search, status, priority, assigneeId, beforeId, limit };
 }
 
-module.exports = { validateTaskInput, validateTaskStatusInput, validateTaskId, validateTaskListInput };
+module.exports = { validateTaskInput, validateTaskEditInput, validateTaskStatusInput, validateTaskId, validateTaskListInput };
