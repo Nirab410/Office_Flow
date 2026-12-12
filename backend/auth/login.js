@@ -1,8 +1,8 @@
 const { validateLoginInput, validateProfileName } = require('./validation');
 const { AppError, ERROR_CODES } = require('../lib/app-error');
+const { toPublicUser } = require('./public-user');
 
 const UUID_PATTERN = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
-const ROLES = new Map([['Admin', 'admin'], ['Manager', 'manager'], ['HR', 'hr'], ['Employee', 'employee']]);
 const INVALID_CREDENTIALS = 'Unable to sign in. Check your credentials and confirm your email if required.';
 
 function unavailable(cause) {
@@ -72,13 +72,7 @@ function createLoginService({ createAuthClient, profiles, now = Date.now } = {})
         await profiles.ensureEmployeeProfile({ userId: user.id, email, name: recoveryName(user) });
         profile = await profiles.findByUserId(user.id);
       }
-      const role = ROLES.get(profile?.role);
-      if (!profile || profile.id !== user.id || profile.active !== true || !role
-        || typeof profile.name !== 'string' || !profile.name.trim()) {
-        throw new AppError(ERROR_CODES.FORBIDDEN, 'This account does not have access to OfficeFlow.');
-      }
-
-      const result = { user: { id: profile.id, name: profile.name, email, role, active: true } };
+      const result = { user: toPublicUser(profile, { id: user.id, email }) };
       // The API can read result.session to set HttpOnly cookies. An accidental
       // JSON response or object spread includes only the public user view.
       Object.defineProperty(result, 'session', { value: {
