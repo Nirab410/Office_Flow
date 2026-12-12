@@ -13,7 +13,7 @@ function toPublicLeave(record) {
     reason: record.reason,
     status: record.status,
     reviewedBy: record.reviewedBy,
-    reviewedAt: record.reviewedAt,
+    reviewedAt: record.reviewedAt instanceof Date ? record.reviewedAt.toISOString() : record.reviewedAt,
     days: inclusiveDays(record.startDate, record.endDate),
     daysByYear: splitDaysByYear(record.startDate, record.endDate),
   };
