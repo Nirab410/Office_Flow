@@ -38,4 +38,21 @@ test('database failures propagate to the service for safe handling', async () =>
   const profiles = createUserProfileRepository({ db: { async query() { throw failure; } } });
   await assert.rejects(profiles.assertEmployeeRole(), error => error === failure);
   await assert.rejects(profiles.ensureEmployeeProfile({}), error => error === failure);
+  await assert.rejects(profiles.findByUserId('missing'), error => error === failure);
+});
+
+test('profile lookup binds the verified ID and returns the database role and active flag', async () => {
+  const userId = 'df350f34-70d2-438c-85fa-212c53b6039a';
+  const row = { id: userId, name: 'Ayesha', role: 'HR', active: false };
+  let values;
+  const profiles = createUserProfileRepository({ db: { async query(_sql, parameters) {
+    values = parameters; return { rows: [row] };
+  } } });
+  assert.deepEqual(await profiles.findByUserId(userId), row);
+  assert.deepEqual(values, [userId]);
+});
+
+test('profile lookup returns null when the application profile is missing', async () => {
+  const profiles = createUserProfileRepository({ db: { async query() { return { rows: [] }; } } });
+  assert.equal(await profiles.findByUserId('missing'), null);
 });
