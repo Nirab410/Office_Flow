@@ -1,13 +1,29 @@
 const { AppError, ERROR_CODES } = require('../lib/app-error');
 const { toPublicUser } = require('../auth/public-user');
-const { validateBookingInput } = require('./validation');
-const { assertCanBookRoom, assertRoomBookable } = require('./permissions');
+const { validateBookingInput, validateBookingId, validateBookingListInput } = require('./validation');
+const { assertCanBookRoom, assertRoomBookable, assertCanReadRooms, assertCanReadBooking, assertCanCancelBooking } = require('./permissions');
 const { toPublicBooking } = require('./public-booking');
+const { officeDateTime, storedTimeMicroseconds } = require('./calendar');
+const { encodeBookingCursor } = require('./booking-cursor');
+
+function unavailable(cause) {
+  return new AppError(ERROR_CODES.SERVICE_UNAVAILABLE,
+    'Room services are temporarily unavailable. Please try again later.', {}, { cause });
+}
+
+function compareBookings(first, second) {
+  return first.date.localeCompare(second.date)
+    || storedTimeMicroseconds(first.startTime) - storedTimeMicroseconds(second.startTime) || first.id - second.id;
+}
 
 function createRoomService({ sessions, rooms, now = Date.now } = {}) {
   if (!sessions || typeof sessions.verifySession !== 'function'
     || !rooms || typeof rooms.withTransaction !== 'function' || typeof now !== 'function') {
     throw new TypeError('Room services require session verification, a room repository and a clock.');
+  }
+
+  async function lockCurrentActor(store, user) {
+    return toPublicUser(await store.lockUserProfile(user.id), { id: user.id, email: user.email });
   }
 
   async function createBooking(accessToken, input) {
@@ -16,8 +32,7 @@ function createRoomService({ sessions, rooms, now = Date.now } = {}) {
       assertCanBookRoom(verified?.user);
       const values = validateBookingInput(input, { now: now() });
       return await rooms.withTransaction(async store => {
-        const profile = await store.lockUserProfile(verified.user.id);
-        const actor = toPublicUser(profile, { id: verified.user.id, email: verified.user.email });
+        const actor = await lockCurrentActor(store, verified.user);
         assertCanBookRoom(actor);
         const room = await store.lockRoom(values.roomId);
         assertRoomBookable(room);
@@ -36,17 +51,105 @@ function createRoomService({ sessions, rooms, now = Date.now } = {}) {
         if (created.roomId !== room.id || created.bookedById !== actor.id
           || created.date !== values.date || created.startTime !== values.startTime
           || created.endTime !== values.endTime || created.purpose !== values.purpose
-          || created.status !== 'scheduled') throw new Error('The inserted booking is inconsistent.');
+          || created.status !== 'scheduled' || !(created.createdAt instanceof Date)
+          || !Number.isFinite(created.createdAt.getTime())) throw new Error('The inserted booking is inconsistent.');
         return { booking: toPublicBooking({ ...created, roomName: room.name, bookedBy: actor.name }) };
       });
     } catch (error) {
       if (error instanceof AppError) throw error;
-      throw new AppError(ERROR_CODES.SERVICE_UNAVAILABLE,
-        'Room services are temporarily unavailable. Please try again later.', {}, { cause: error });
+      throw unavailable(error);
     }
   }
 
-  return { createBooking };
+  async function listBookings(accessToken, input = {}) {
+    try {
+      const verified = await sessions.verifySession(accessToken);
+      assertCanReadRooms(verified?.user);
+      const filters = validateBookingListInput(input);
+      return await rooms.withTransaction(async store => {
+        const actor = await lockCurrentActor(store, verified.user);
+        assertCanReadRooms(actor);
+        const clock = now();
+        officeDateTime(clock);
+        const records = await store.listBookings({ filters, at: new Date(clock).toISOString() });
+        if (!Array.isArray(records) || records.length > filters.limit + 1) throw new Error('Invalid booking page.');
+        const visible = records.map(record => { assertCanReadBooking(actor, record); return toPublicBooking(record); });
+        if (visible.some((record, index) => (index > 0 && compareBookings(record, visible[index - 1]) <= 0)
+          || (filters.cursor !== null && compareBookings(record, filters.cursor) <= 0))) throw new Error('Invalid booking page order.');
+        const page = visible.slice(0, filters.limit);
+        const hasMore = visible.length > filters.limit;
+        return { bookings: page, pagination: { limit: filters.limit, hasMore,
+          nextCursor: hasMore ? encodeBookingCursor(page[page.length - 1]) : null } };
+      });
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw unavailable(error);
+    }
+  }
+
+  async function getBooking(accessToken, bookingId) {
+    try {
+      const verified = await sessions.verifySession(accessToken);
+      assertCanReadRooms(verified?.user);
+      const id = validateBookingId(bookingId);
+      return await rooms.withTransaction(async store => {
+        const actor = await lockCurrentActor(store, verified.user);
+        const record = await store.findBooking(id);
+        assertCanReadBooking(actor, record);
+        const booking = toPublicBooking(record);
+        if (booking.id !== id) throw new Error('Invalid booking lookup.');
+        return { booking };
+      });
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw unavailable(error);
+    }
+  }
+
+  async function cancelBooking(accessToken, bookingId) {
+    try {
+      const verified = await sessions.verifySession(accessToken);
+      assertCanReadRooms(verified?.user);
+      const id = validateBookingId(bookingId);
+      return await rooms.withTransaction(async store => {
+        const actor = await lockCurrentActor(store, verified.user);
+        // Discover the parent without locking the child ahead of the shared room mutex.
+        const location = await store.findBookingRoom(id);
+        if (!location) throw new AppError(ERROR_CODES.NOT_FOUND, 'Booking not found.');
+        if (location.id !== id || (location.roomId !== null && (!Number.isInteger(location.roomId)
+          || location.roomId < 1 || location.roomId > 2147483647))) throw new Error('Invalid booking room link.');
+        if (location.roomId !== null) {
+          const room = await store.lockRoom(location.roomId);
+          if (!room || room.id !== location.roomId) {
+            throw new AppError(ERROR_CODES.CONFLICT, 'The booking room changed. Please refresh and try again.');
+          }
+        }
+        // Roomless history has no room mutex to acquire; its own row lock serializes cancellation.
+        const stored = await store.lockBooking(id);
+        if (!stored) throw new AppError(ERROR_CODES.NOT_FOUND, 'Booking not found.');
+        if (stored.id !== id || stored.roomId !== location.roomId) {
+          throw new AppError(ERROR_CODES.CONFLICT, 'The booking room changed. Please refresh and try again.');
+        }
+        assertCanCancelBooking(actor, stored);
+        if (![null, 'scheduled', 'completed', 'cancelled'].includes(stored.status)) throw new Error('Invalid booking state.');
+        if (stored.status !== 'cancelled') {
+          await store.cancelBooking({ bookingId: id, roomId: stored.roomId, previousStatus: stored.status });
+        }
+        const record = await store.findBooking(id);
+        if (!record || record.status !== 'cancelled'
+          || ['id', 'roomId', 'bookedById', 'date', 'startTime', 'endTime', 'purpose'].some(key => record[key] !== stored[key])
+          || (record.createdAt === null ? stored.createdAt !== null
+            : !(record.createdAt instanceof Date) || !(stored.createdAt instanceof Date)
+              || record.createdAt.getTime() !== stored.createdAt.getTime())) throw new Error('The cancelled booking is inconsistent.');
+        return { booking: toPublicBooking(record) };
+      });
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw unavailable(error);
+    }
+  }
+
+  return { createBooking, listBookings, getBooking, cancelBooking };
 }
 
 module.exports = { createRoomService };

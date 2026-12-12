@@ -1,8 +1,9 @@
-# Meeting-room backend: validation and booking creation
+# Meeting-room backend: bookings, viewing and cancellation
 
 This checkpoint implements booking/room form validation, office-clock and interval
-helpers, internal permission rules and transactional booking creation. Cancellation,
-room management, public queries and API routes are later checkpoints. The React
+helpers, internal permission rules, transactional booking creation/cancellation
+and shared reservation reads. Room management, room catalog queries and API routes
+are later checkpoints. The React
 screen still uses demo data. Pure helpers alone cannot authenticate/save a booking;
 use the service below for verified identity and database conflict prevention.
 
@@ -54,9 +55,9 @@ Creation returns this public shape:
 Booking/room IDs are database integers; `bookedById` is the organizer's user UUID.
 Display names come from the locked room/profile records. `createdAt` is generated
 by PostgreSQL and returned as an ISO timestamp. The DTO excludes raw/internal
-columns, provider data, session values and meeting links. This creation DTO uses
-the minute-resolution form contract; legacy request reads will be a separate
-checkpoint with full stored-time handling.
+columns, provider data, session values and meeting links. New creation uses the
+minute-resolution form contract; reading stored bookings preserves any existing
+seconds/fractions, as described below.
 
 The repository uses one checked-out PostgreSQL client, explicit READ COMMITTED
 isolation and a five-second timeout for each statement. It locks the current
@@ -96,6 +97,82 @@ from the pool. Success is returned only after COMMIT. A lost COMMIT response is
 uncertain: the service does not automatically retry. Refresh the reservation list
 once the read API is wired. Retrying the same slot while that committed booking
 still occupies it returns `CONFLICT` rather than creating a duplicate reservation.
+
+## API teammate: view and cancel reservations
+
+Use the same service instance. Return HTTP 200 with the result after the method
+resolves:
+
+```js
+const page = await roomService.listBookings(accessTokenFromCookie, request.query);
+const result = await roomService.getBooking(accessTokenFromCookie, request.params.bookingId);
+const cancelled = await roomService.cancelBooking(accessTokenFromCookie, request.params.bookingId);
+```
+
+All methods verify the raw token and recheck the current application profile/role.
+The shared schedule intentionally includes other organizers for every supported
+active role. It is not an employee-only list. `getBooking` returns `{ booking }`
+with the same public fields as creation, or `NOT_FOUND` (404). Cancellation also
+returns `{ booking }` with status `cancelled`.
+
+`listBookings` returns `{ bookings, pagination }`. Defaults are upcoming,
+non-cancelled reservations with a limit of 20. Optional query fields:
+
+- `period`: Upcoming/upcoming, Past/past or All/all. A booking is past when its
+  date plus stored end time is before the query's current Dhaka office time.
+  Ongoing bookings and an end exactly equal to now belong to upcoming. The
+  comparison retains seconds/fractions, including a stored `24:00:00` endpoint.
+- `status`: Scheduled/scheduled, Completed/completed or Cancelled/cancelled.
+  Undefined, empty string or `All` means non-cancelled records, including legacy
+  null statuses. To inspect cancelled history explicitly pass `status=cancelled`.
+  `period=All` removes only the time filter; it does not implicitly include
+  cancelled records.
+- `roomId`: a numeric database ID or canonical decimal string. Undefined, empty
+  string or `All` means any room. Unknown room IDs yield an empty list.
+- `limit`: a number or canonical decimal string from 1 to 100.
+- `cursor`: the exact `nextCursor` string from the previous page.
+
+Ordering is date, full stored start time, then numeric booking ID, all ascending,
+matching the screen's chronological schedule. Pagination is
+`{ limit, hasMore, nextCursor }`. Pass the returned cursor with the same filters
+to continue; null means there is no further page. The cursor encodes that last
+date/start/ID tuple and retains microseconds, so equal start times do not skip
+reservations. It is pagination data, not an identity or permission token.
+Malformed/noncanonical/oversized cursors produce `VALIDATION_ERROR` (400).
+Filtering and ordering happen in SQL before the limit, with one extra row to
+determine `hasMore`. Each page reflects its query snapshot; later changes may
+affect subsequent pages. Caller-supplied identity, owner and scope fields are
+ignored. There is no unbounded list or total-count query.
+
+Stored times with zero seconds become `HH:mm`; nonzero seconds/fractions are
+retained, such as `10:00:00.000001`. A stored end of `24:00:00` becomes `24:00`.
+These read values do not widen the new-booking form's minute-only input contract.
+LEFT JOINs preserve records after room/organizer deletion. The corresponding
+ID and display name are null; the frontend should display a removed/unavailable
+fallback. Legacy null status/creation timestamps are returned as null rather than
+inventing values. Invalid records fail with `SERVICE_UNAVAILABLE` (503).
+
+Cancellation uses database organizer identity: employees and HR can cancel their
+own reservations; managers/admins can cancel any reservation, including one whose
+organizer was deleted. It accepts no editable body fields. Past/completed bookings
+can be cancelled, matching the screen's Past view; legacy null status can also
+be cancelled. Maintenance does not prevent cancellation of an existing booking.
+
+The transaction discovers the room link, acquires that same room mutex used by
+creation, then locks the booking row. A roomless record uses its booking row lock
+alone. Room reassignment/removal during locking returns `CONFLICT` (409) rather
+than writing under the wrong room lock. Missing bookings use `NOT_FOUND` (404);
+permission failures use `FORBIDDEN` (403). Status and room are guarded again in
+the UPDATE. Cancellation changes only status and update time; it retains the
+organizer, dates, purpose, creation timestamp and participant records. The slot
+becomes free to another service transaction after COMMIT.
+
+Repeating cancellation is idempotent after permission checks: return the cancelled
+record without another UPDATE. A lost COMMIT reply remains uncertain, but a later
+authorized retry cannot repeat the status change. Database failures/inconsistent
+final reads roll back the update. No hard deletion or room-availability change is
+performed. API routes, live workflow testing and frontend state integration are
+still pending.
 
 ## Booking form contract
 
@@ -187,9 +264,8 @@ It is a user UUID, not an employee row number. UUID comparison is case-insensiti
 Managers/admins can act on a booking whose organizer was deleted and set null;
 an employee/HR user cannot claim ownership from a name or missing identity.
 The ownership policy itself does not impose a date or status transition: the UI
-offers cancellation in its Past view too. Actual cancellation/state handling is
-part of the later transaction service, and policy success alone does not mean a
-database change has occurred.
+offers cancellation in its Past view too. The transaction service applies the
+stored-state checks and performs idempotent cancellation after this policy passes.
 
 `assertRoomBookable(room)` requires a database room object with
 `isAvailable === true`. Missing rooms use `NOT_FOUND`; false, null or malformed
@@ -250,8 +326,8 @@ Dhaka office-time convention. API/frontend integration must use that same zone;
 the current demo uses the browser's local clock. This checkpoint does not change
 existing records or infer the intended timezone of older reservations.
 
-Next checkpoints are reservation reads/cancellation, then room management and
-the full API handoff. No schema changes or new dependencies were needed.
+Next checkpoints are room catalog queries/management and the full API handoff.
+No schema changes or new dependencies were needed.
 
 Run `npm --prefix backend test` from the repository root. Tests cover role and
 ownership boundaries, malformed identities, numeric ID/capacity limits, Unicode
@@ -260,10 +336,13 @@ ranges and half-open overlap. Booking creation tests combine the production
 service/repository with simulated Auth/PostgreSQL dependencies. They cover
 server-owned identity, availability changes, native-time precision, competing
 requests for one/different rooms, rollback and uncertain COMMIT responses.
+Viewing/cancellation tests cover shared access, precise upcoming/past boundaries,
+chronological cursors, nullable history, role changes, retained participants,
+idempotent retries and concurrent cancellation/creation with commit/rollback.
 
-All four creation SQL statements passed `EXPLAIN` without `ANALYZE` against the
+All nine repository SQL statements passed `EXPLAIN` without `ANALYZE` against the
 configured schema in a read-only transaction on 2026-12-13. This validates query
-planning without executing application reads/inserts. No live bookings/accounts
+planning without executing application reads/writes. No live bookings/accounts
 were read or changed by the verification. Simulated concurrency tests and query
 planning do not replace live workflow testing with dedicated authenticated users;
 that testing and HTTP/frontend integration remain pending.

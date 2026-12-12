@@ -1,6 +1,7 @@
 const { AppError, ERROR_CODES } = require('../lib/app-error');
 const { isCalendarDate } = require('../lib/calendar-date');
 const { isBookingTime, officeDateTime } = require('./calendar');
+const { decodeBookingCursor } = require('./booking-cursor');
 
 const LABEL_CONTROLS = /[\u0000-\u001f\u007f-\u009f]/u;
 const TEXT_CONTROLS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/u;
@@ -81,4 +82,30 @@ function validateRoomInput(input) {
   return { name, location, capacity, amenities, status };
 }
 
-module.exports = { validateBookingInput, validateBookingId, validateRoomInput, validateRoomId };
+function validateBookingListInput(input = {}) {
+  requireObject(input);
+  const fieldErrors = {};
+  const periods = new Map([['Upcoming', 'upcoming'], ['upcoming', 'upcoming'], ['Past', 'past'], ['past', 'past'],
+    ['All', null], ['all', null]]);
+  const period = periods.get(input.period === undefined ? 'upcoming' : input.period);
+  if (period === undefined) fieldErrors.period = 'Choose Upcoming, Past or All.';
+  const statuses = new Map([['Scheduled', 'scheduled'], ['scheduled', 'scheduled'], ['Completed', 'completed'],
+    ['completed', 'completed'], ['Cancelled', 'cancelled'], ['cancelled', 'cancelled']]);
+  const status = input.status === undefined || input.status === '' || input.status === 'All' ? null : statuses.get(input.status);
+  if (status === undefined) fieldErrors.status = 'Choose a valid booking status.';
+  const roomId = input.roomId === undefined || input.roomId === '' || input.roomId === 'All' ? null : positiveInteger(input.roomId);
+  if (roomId === null && ![undefined, '', 'All'].includes(input.roomId)) fieldErrors.roomId = 'Choose a valid room filter.';
+  const rawLimit = input.limit === undefined ? 20 : input.limit;
+  const limit = typeof rawLimit === 'string' && rawLimit.length <= 3 ? Number(rawLimit) : rawLimit;
+  if (!Number.isInteger(limit) || limit < 1 || limit > 100
+    || (typeof rawLimit === 'string' && String(limit) !== rawLimit)) fieldErrors.limit = 'Choose a page size from 1 to 100.';
+  let cursor = null;
+  if (input.cursor !== undefined) {
+    try { cursor = decodeBookingCursor(input.cursor); }
+    catch { fieldErrors.cursor = 'Enter a valid booking page cursor.'; }
+  }
+  failIfInvalid(fieldErrors);
+  return { period, status, roomId, limit, cursor };
+}
+
+module.exports = { validateBookingInput, validateBookingId, validateRoomInput, validateRoomId, validateBookingListInput };

@@ -9,6 +9,23 @@ function isBookingTime(value) {
   return typeof value === 'string' && value.length === 5 && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);
 }
 
+/** PostgreSQL TIME can retain seconds/microseconds and the endpoint 24:00:00. */
+function storedTimeMicroseconds(value) {
+  if (typeof value !== 'string' || value.length > 15 || value.trim() !== value) return null;
+  const match = /^(\d{2}):([0-5]\d)(?::([0-5]\d)(?:\.(\d{1,6}))?)?$/.exec(value);
+  if (!match) return null;
+  const amount = (Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3] ?? 0)) * 1000000
+    + Number((match[4] ?? '').padEnd(6, '0'));
+  return Number(match[1]) <= 24 && amount <= 86400000000 ? amount : null;
+}
+
+function formatStoredTime(value) {
+  const amount = storedTimeMicroseconds(value);
+  if (amount === null) throw new TypeError('Invalid stored booking time.');
+  if (amount % 60000000 === 0) return value.slice(0, 5);
+  return value.replace(/(\.\d*?[1-9])0+$/, '$1').replace(/\.0+$/, '');
+}
+
 function officeDateTime(now = Date.now()) {
   const date = officeToday(now); // Also validates the clock and supported year.
   const parts = Object.fromEntries(OFFICE_TIME.formatToParts(now).map(({ type, value }) => [type, value]));
@@ -31,4 +48,4 @@ function bookingIntervalsOverlap(first, second) {
   return first.date === second.date && first.startTime < second.endTime && first.endTime > second.startTime;
 }
 
-module.exports = { isBookingTime, officeDateTime, bookingIntervalsOverlap };
+module.exports = { isBookingTime, officeDateTime, bookingIntervalsOverlap, storedTimeMicroseconds, formatStoredTime };
