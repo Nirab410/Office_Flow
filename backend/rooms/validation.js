@@ -67,7 +67,7 @@ function validateBookingInput(input, { now = Date.now() } = {}) {
   return { roomId, date, startTime, endTime, purpose };
 }
 
-/** Map name -> room_name and amenities -> description only inside the future repository. */
+/** Map name -> room_name and amenities -> description only inside the repository. */
 function validateRoomInput(input) {
   requireObject(input);
   const fieldErrors = {};
@@ -108,4 +108,19 @@ function validateBookingListInput(input = {}) {
   return { period, status, roomId, limit, cursor };
 }
 
-module.exports = { validateBookingInput, validateBookingId, validateRoomInput, validateRoomId, validateBookingListInput };
+function validateRoomListInput(input = {}) {
+  requireObject(input);
+  const fieldErrors = {};
+  const status = [undefined, '', 'All'].includes(input.status) ? null : ROOM_STATUSES.get(input.status);
+  if (status === undefined) fieldErrors.status = 'Choose Available, Maintenance or All.';
+  const afterId = input.afterId === undefined ? null : positiveInteger(input.afterId);
+  if (afterId === null && input.afterId !== undefined) fieldErrors.afterId = 'Enter a valid room ID for the next page.';
+  const rawLimit = input.limit === undefined ? 20 : input.limit;
+  const limit = typeof rawLimit === 'string' && rawLimit.length <= 3 ? Number(rawLimit) : rawLimit;
+  if (!Number.isInteger(limit) || limit < 1 || limit > 100
+    || (typeof rawLimit === 'string' && String(limit) !== rawLimit)) fieldErrors.limit = 'Choose a page size from 1 to 100.';
+  failIfInvalid(fieldErrors);
+  return { status, afterId, limit };
+}
+
+module.exports = { validateBookingInput, validateBookingId, validateRoomInput, validateRoomId, validateBookingListInput, validateRoomListInput };

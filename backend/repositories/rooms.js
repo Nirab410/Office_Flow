@@ -6,6 +6,8 @@ const BOOKING_FIELDS = `booking.id, booking.room_id AS "roomId", room.room_name 
 const BOOKING_JOINS = `FROM public.meetings AS booking
   LEFT JOIN public.meeting_rooms AS room ON room.id = booking.room_id
   LEFT JOIN public.app_users AS organizer ON organizer.id = booking.organizer_id`;
+const ROOM_FIELDS = `id, room_name AS name, location, capacity, description AS amenities,
+  is_available AS "isAvailable", created_at AS "createdAt"`;
 
 /** Booking writes serialize on their room before reading conflicts or changing reservations. */
 function createRoomRepository({ db } = {}) {
@@ -36,10 +38,60 @@ function createRoomRepository({ db } = {}) {
 
         async lockRoom(roomId) {
           const result = await client.query(`
-            SELECT id, room_name AS name, is_available AS "isAvailable"
+            SELECT ${ROOM_FIELDS}
             FROM public.meeting_rooms WHERE id = $1 FOR UPDATE
           `, [roomId]);
           return result.rows[0] ?? null;
+        },
+
+        async listRooms(filters) {
+          const result = await client.query(`
+            SELECT ${ROOM_FIELDS} FROM public.meeting_rooms
+            WHERE ($1::boolean IS NULL OR is_available = $1)
+              AND ($2::integer IS NULL OR id > $2)
+            ORDER BY id LIMIT $3::integer
+          `, [filters.status === null ? null : filters.status === 'available', filters.afterId, filters.limit + 1]);
+          return result.rows;
+        },
+
+        async findRoom(roomId) {
+          const result = await client.query(`SELECT ${ROOM_FIELDS} FROM public.meeting_rooms WHERE id = $1`, [roomId]);
+          return result.rows[0] ?? null;
+        },
+
+        async lockRoomCatalog() {
+          // Reserved application namespace ('OFLO', 1). Transaction locks work with pooled connections.
+          await client.query('SELECT pg_advisory_xact_lock($1::integer, $2::integer)', [0x4f464c4f, 1]);
+        },
+
+        async isRoomNameTaken({ name, excludeId = null }) {
+          const result = await client.query(`
+            SELECT EXISTS (SELECT 1 FROM public.meeting_rooms
+              WHERE lower(room_name) = lower($1) AND ($2::integer IS NULL OR id <> $2)) AS taken
+          `, [name, excludeId]);
+          if (typeof result.rows[0]?.taken !== 'boolean') throw new Error('Invalid room name lookup result.');
+          return result.rows[0].taken;
+        },
+
+        async insertRoom({ name, location, capacity, amenities, status }) {
+          const result = await client.query(`
+            INSERT INTO public.meeting_rooms (room_name, location, capacity, description, is_available)
+            VALUES ($1, $2, $3, $4, $5) RETURNING ${ROOM_FIELDS}
+          `, [name, location, capacity, amenities, status === 'available']);
+          if (result.rowCount !== 1 || !Number.isInteger(result.rows[0]?.id) || result.rows[0].id < 1) {
+            throw new Error('Room insertion did not return a room.');
+          }
+          return result.rows[0];
+        },
+
+        async updateRoom({ roomId, name, location, capacity, amenities, status }) {
+          const result = await client.query(`
+            UPDATE public.meeting_rooms
+            SET room_name = $2, location = $3, capacity = $4, description = $5, is_available = $6
+            WHERE id = $1 RETURNING ${ROOM_FIELDS}
+          `, [roomId, name, location, capacity, amenities, status === 'available']);
+          if (result.rowCount !== 1 || result.rows[0]?.id !== roomId) throw new Error('The locked room was not updated.');
+          return result.rows[0];
         },
 
         async listBookings({ filters, at }) {

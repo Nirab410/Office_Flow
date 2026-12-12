@@ -1,10 +1,10 @@
-# Meeting-room backend: bookings, viewing and cancellation
+# Meeting-room backend services
 
 This checkpoint implements booking/room form validation, office-clock and interval
 helpers, internal permission rules, transactional booking creation/cancellation
-and shared reservation reads. Room management, room catalog queries and API routes
-are later checkpoints. The React
-screen still uses demo data. Pure helpers alone cannot authenticate/save a booking;
+and shared reservation reads, plus room listing/lookup/creation/editing. Core
+services for the current screen are implemented; API routes and frontend integration
+remain pending. The React screen still uses demo data. Pure helpers alone cannot authenticate/save a booking;
 use the service below for verified identity and database conflict prevention.
 
 ## API teammate: create a booking
@@ -174,6 +174,102 @@ final reads roll back the update. No hard deletion or room-availability change i
 performed. API routes, live workflow testing and frontend state integration are
 still pending.
 
+## API teammate: room cards and room management
+
+Use the same service instance. All four room methods verify the token and recheck
+current database access. Everyone with a supported active role can list/inspect
+rooms; only managers/admins can create or edit them:
+
+```js
+const page = await roomService.listRooms(accessTokenFromCookie, request.query);
+const result = await roomService.getRoom(accessTokenFromCookie, request.params.roomId);
+const created = await roomService.createRoom(accessTokenFromCookie, request.body);
+const updated = await roomService.updateRoom(accessTokenFromCookie, request.params.roomId, request.body);
+```
+
+Return HTTP 201 for creation; return HTTP 200 for the other three methods.
+Creation and editing accept the complete room form below; editing replaces those
+editable fields together. The API must supply name, location, capacity and status.
+It must not infer omitted edit fields from an untrusted browser cache.
+
+```js
+// Input
+{
+  name: 'Studio',
+  location: 'Floor 2',
+  capacity: 8,             // Canonical decimal strings such as '8' are accepted too.
+  amenities: 'Display',
+  status: 'Available',     // Or Maintenance; lowercase forms are accepted.
+}
+
+// Lookup/create/update output
+{
+  room: {
+    id: 10,
+    name: 'Studio',
+    location: 'Floor 2',
+    capacity: 8,
+    amenities: 'Display',
+    status: 'available',
+    createdAt: '2026-12-13T04:00:00.000Z',
+  },
+}
+```
+
+Room lists return `{ rooms, pagination }` in ascending numeric ID order.
+Pagination is `{ limit, hasMore, nextAfterId }`: default limit 20, maximum 100.
+Pass `afterId: nextAfterId` with the same filters to continue. Optional `status`
+accepts Available/available or Maintenance/maintenance; undefined, empty string
+or `All` includes all rooms. Status filtering happens before the limit. The
+selector for booking rooms must load subsequent available-room pages as needed.
+There is no unbounded catalog endpoint or total-count query.
+
+Public room statuses are lowercase, so the frontend adapter should map them to
+the existing title-case labels. A legacy null `is_available` is returned as null
+status, appears only in the unfiltered list, and cannot be booked. Give it an
+unavailable fallback. Null location/creation timestamps stay null; null amenities
+are displayed as an empty string. Room availability here is the maintenance flag;
+it does not promise that every date/time slot is free. Booking creation still
+performs the authoritative overlap check.
+
+New rooms get their integer ID and creation timestamp from PostgreSQL. Edits keep
+both unchanged. Body-supplied IDs, roles, timestamps and availability booleans
+cannot replace validated form fields. Room updates never alter/cancel existing
+meetings or participants. Reservation reads resolve the room's current name, so a
+rename is reflected there without rewriting reservations.
+
+Room-management transactions lock the current actor profile/role, then acquire
+one application transaction advisory lock for room names, and then lock the
+existing room row for edits. Creation and editing both use this catalog mutex.
+The repository reserves the two-integer advisory key `('OFLO', 1)` as encoded in
+its constant parameters. It is a transaction lock, released on COMMIT/ROLLBACK;
+no session-level lock or extra table is used. Booking creation/cancellation do
+not acquire it, so their existing room-first lock protocol is preserved. All
+room-management writers must acquire the catalog lock before a room row lock.
+
+Under that mutex, the next query compares `lower(room_name)` with `lower($name)`
+in PostgreSQL, excluding the current ID on edit. This prevents concurrent
+case-insensitive duplicates across all availability states; unchanged/case-only
+names on the same room remain valid. PostgreSQL's database locale determines
+case conversion. The existing case-sensitive unique constraint also catches
+exact duplicates, and its known violation is mapped to the same safe `CONFLICT`
+(409) with `fieldErrors.name`. The service does not add a case-insensitive index:
+external database/Data API writers must use the same protocol for this guarantee.
+
+Maintenance changes acquire the same room mutex as booking creation/cancellation.
+A booking waiting for a committed maintenance edit sees the new unavailable
+flag and is rejected. A rolled-back edit leaves the room available. Moving back
+to available permits new non-overlapping reservations. Existing reservations
+remain intact in either direction.
+
+Invalid forms, room IDs or list filters use `VALIDATION_ERROR` (400); absent rooms
+use `NOT_FOUND` (404). Permission failures use `FORBIDDEN` (403). Unexpected
+database failures or inconsistent results use safe `SERVICE_UNAVAILABLE` (503)
+errors and roll back room changes. If a creation COMMIT reply is lost, avoid
+automatic retries and refresh the room list; a later same-name creation returns
+`CONFLICT` while that saved name exists. No delete-room service is added, matching
+the current screen's add/edit workflow.
+
 ## Booking form contract
 
 ```js
@@ -228,13 +324,12 @@ The service derives these values from authenticated/database facts.
   `Maintenance` / `maintenance` becomes `maintenance`. Requiring the field
   avoids silently clearing maintenance when a room is edited.
 
-Editable fields map to the database inside the future repository: `name` to
+Editable fields map to the database inside the repository: `name` to
 `room_name`, `amenities` to `description`, and status to `is_available` (available
 is true, maintenance is false). Incoming `isAvailable`, IDs, roles and audit
 fields are not accepted as substitutes. Room-name uniqueness is a database/service
-concern, not something a pure validator can check. The UI requires uniqueness
-without regard to case; the existing database's simple unique constraint is
-case-sensitive. The room-writing checkpoint must enforce that UI rule atomically.
+concern, not something a pure validator can check. The service enforces the UI's
+case-insensitive name rule using the transaction mutex and lookup described above.
 
 ## Internal permissions
 
@@ -326,8 +421,9 @@ Dhaka office-time convention. API/frontend integration must use that same zone;
 the current demo uses the browser's local clock. This checkpoint does not change
 existing records or infer the intended timezone of older reservations.
 
-Next checkpoints are room catalog queries/management and the full API handoff.
-No schema changes or new dependencies were needed.
+Core booking and room service methods are implemented. API/frontend integration
+and dedicated live workflow verification remain pending. No schema changes or
+new dependencies were needed.
 
 Run `npm --prefix backend test` from the repository root. Tests cover role and
 ownership boundaries, malformed identities, numeric ID/capacity limits, Unicode
@@ -339,8 +435,11 @@ requests for one/different rooms, rollback and uncertain COMMIT responses.
 Viewing/cancellation tests cover shared access, precise upcoming/past boundaries,
 chronological cursors, nullable history, role changes, retained participants,
 idempotent retries and concurrent cancellation/creation with commit/rollback.
+Room-management tests cover role boundaries, nullable catalog records, bounded
+filters/pages, case-insensitive duplicates, concurrent create/rename attempts,
+maintenance/booking races and preservation of reservation history.
 
-All nine repository SQL statements passed `EXPLAIN` without `ANALYZE` against the
+All fifteen repository SQL statements passed `EXPLAIN` without `ANALYZE` against the
 configured schema in a read-only transaction on 2026-12-13. This validates query
 planning without executing application reads/writes. No live bookings/accounts
 were read or changed by the verification. Simulated concurrency tests and query
@@ -349,4 +448,6 @@ that testing and HTTP/frontend integration remain pending.
 
 References: [PostgreSQL date/time types](https://www.postgresql.org/docs/current/datatype-datetime.html),
 [transaction lock ordering](https://www.postgresql.org/docs/current/explicit-locking.html#LOCKING-DEADLOCKS),
-[read-committed behavior](https://www.postgresql.org/docs/current/transaction-iso.html#XACT-READ-COMMITTED).
+[read-committed behavior](https://www.postgresql.org/docs/current/transaction-iso.html#XACT-READ-COMMITTED),
+[transaction advisory locks](https://www.postgresql.org/docs/current/explicit-locking.html#ADVISORY-LOCKS),
+[database case conversion](https://www.postgresql.org/docs/current/functions-string.html).
