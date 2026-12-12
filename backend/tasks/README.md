@@ -1,8 +1,8 @@
-# Task backend: validation, permissions, creation and reading
+# Task backend services
 
 The backend implements task input validation, internal permission checks, task
-creation with an initial assignment, filtered/paginated listing and individual
-lookup. Editing, status changes and deletion are later checkpoints. The API
+creation with an initial assignment, filtered/paginated listing, individual
+lookup and status updates. Detail editing and deletion are later checkpoints. The API
 teammate owns HTTP routes and cookies; the frontend still uses demo data.
 
 ## API teammate: create and assign a task
@@ -144,6 +144,52 @@ produce `VALIDATION_ERROR` (400); account/auth failures retain their safe codes;
 dependency errors produce `SERVICE_UNAVAILABLE` (503). The service additionally
 checks assignment access before returning task data, including the extra page row.
 
+## API teammate: update task status
+
+```js
+const result = await taskService.updateTaskStatus(
+  accessTokenFromCookie,
+  taskIdFromRoute,
+  requestBody,
+);
+// Return HTTP 200 with result ({ task }) after the promise succeeds.
+```
+
+Input is `{ status }`, accepting the screen labels or database values in the
+mapping below. Other fields, including actor, role, title, priority, assignments
+and claimed previous status, are ignored. Only status and its database update
+timestamp can be written by this operation.
+
+Managers/admins can change any workspace task's status, including cancelling work
+and reopening cancelled tasks. Employees can move their assigned tasks between
+`pending`, `in_progress` and `completed`; they cannot cancel work or change a
+cancelled task. HR remains read-only. These checks also apply when the requested
+status already equals the stored status.
+
+The service verifies the supplied token, validates the task ID/status, then checks
+the current database profile/role in the transaction. It locks the visible parent
+task with `FOR UPDATE`, followed by the existing assignments and their employee
+records with shared locks in assignment-ID order. Assignment ownership and the
+current task status are checked after these locks are acquired. All future task
+edit/delete/reassignment operations must use the same parent-first lock order.
+
+The UPDATE is guarded by the status read from the locked task, including null
+handling for legacy records. A repeated allowed status performs no UPDATE. The
+task is reloaded and checked for the expected status before COMMIT; the result
+uses the same public task shape as creation and lookup.
+
+Concurrent status requests are serialized at the task row. Each request checks
+the state obtained after waiting; for example, an employee cannot reopen a task
+cancelled by a manager while they were waiting. Later authorized requests may
+change the status again. This is not a client-supplied version check.
+
+Missing/out-of-scope tasks produce `NOT_FOUND` (404). Status actions forbidden on
+an assigned task, HR access and disabled/unsupported accounts produce `FORBIDDEN`
+(403). Invalid IDs/statuses produce `VALIDATION_ERROR` (400). Dependency failures,
+zero-row updates and inconsistent reloads produce safe `SERVICE_UNAVAILABLE`
+(503) errors and roll back the transaction. Connection errors during COMMIT can
+still leave the outcome uncertain, as described for task creation above.
+
 ## Input rules
 
 `validateTaskInput(input, { now, existingDueDate })` validates the full create/edit
@@ -204,6 +250,7 @@ This follows the current screen's workspace-wide manager/admin access. It does
 not introduce a department restriction. Employee status changes may move between
 `pending`, `in_progress` and `completed`, matching the screen's existing dropdown.
 
+`assertCanRequestTaskStatusChange(actor)` gates roles before accessing a task.
 `assertCanManageTasks(actor)`, `assertCanReadTask(actor, task)` and
 `assertCanUpdateTaskStatus(actor, task, status)` throw on denied access.
 `task.assigneeIds` is an array of user UUIDs derived from database assignments;
@@ -236,17 +283,21 @@ Run `npm --prefix backend test` from the repository root. Automated task tests
 combine the real repository/service code with simulated Auth and PostgreSQL
 dependencies. They cover permissions, stale role/activation changes, onboarding,
 parameter binding, transaction rollback, broken connection cleanup, uncertain
-commit responses, scoped reads, literal search and cursor pagination. They do not
+commit responses, scoped reads, literal search, cursor pagination, status changes
+and a simulated concurrent manager-cancellation/employee-update race. They do not
 access live accounts, tasks or assignments.
 
-The six repository SQL statements were also validated against the configured
+The nine repository SQL statements were also validated against the configured
 database using `EXPLAIN` without `ANALYZE` on 2026-12-12. This checks SQL planning
 against the real schema; it does not execute the inserts or establish a live
-creation/read test. List and lookup queries were checked with four combinations
+creation/read/status test. List and lookup queries were checked with four combinations
 of scope/filter parameters, including workspace reads and restricted employee
-reads. Live tests still need dedicated manager and onboarded assignee accounts.
+reads. The three status statements were checked with five scope/status combinations,
+including a null previous status. Live tests still need dedicated manager and
+onboarded assignee accounts.
 No schema, constraint or Supabase Auth changes were made by this work.
 
 References: [node-postgres transactions](https://node-postgres.com/features/transactions),
 [PostgreSQL row locks](https://www.postgresql.org/docs/current/explicit-locking.html#LOCKING-ROWS),
+[transaction isolation](https://www.postgresql.org/docs/current/transaction-iso.html),
 [ordered pagination](https://www.postgresql.org/docs/current/queries-limit.html).

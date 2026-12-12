@@ -82,6 +82,45 @@ function createTaskRepository({ db } = {}) {
           return result.rows[0] ?? null;
         },
 
+        async lockVisibleTask({ taskId, scope }) {
+          const result = await client.query(`
+            SELECT task.id, task.status
+            FROM public.tasks AS task
+            WHERE task.id = $1
+            AND ($2::uuid IS NULL OR EXISTS (
+              SELECT 1 FROM public.task_assignments AS visible_assignment
+              JOIN public.employees AS visible_employee ON visible_employee.id = visible_assignment.employee_id
+              WHERE visible_assignment.task_id = task.id AND visible_employee.user_id = $2
+            ))
+            FOR UPDATE OF task
+          `, [taskId, scope.assigneeUserId]);
+          return result.rows[0] ?? null;
+        },
+
+        async lockTaskAssignments(taskId) {
+          const result = await client.query(`
+            SELECT assignment.id, employee.user_id AS "userId"
+            FROM public.task_assignments AS assignment
+            JOIN public.employees AS employee ON employee.id = assignment.employee_id
+            WHERE assignment.task_id = $1
+            ORDER BY assignment.id
+            FOR SHARE OF assignment, employee
+          `, [taskId]);
+          return result.rows;
+        },
+
+        async updateTaskStatus({ taskId, status, previousStatus }) {
+          const result = await client.query(`
+            UPDATE public.tasks
+            SET status = $2, updated_at = CURRENT_TIMESTAMP
+            WHERE id = $1 AND status IS NOT DISTINCT FROM $3::text
+            RETURNING id
+          `, [taskId, status, previousStatus]);
+          if (result.rowCount !== 1 || result.rows[0]?.id !== taskId) {
+            throw new Error('The locked task status was not updated.');
+          }
+        },
+
         async lockAssignee(userId) {
           const result = await client.query(`
             SELECT employee.id AS "employeeId", profile.id, profile.full_name AS name,
