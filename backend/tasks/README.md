@@ -1,0 +1,403 @@
+# Task backend services
+
+The backend implements task input validation, internal permission checks, task
+creation with an initial assignment, filtered/paginated listing, individual
+lookup, status updates, editing with reassignment and deletion with related rows.
+The API teammate owns HTTP routes and cookies; the frontend still uses demo data.
+Core service methods are implemented; live workflow testing remains pending.
+
+## API teammate: create and assign a task
+
+Use the database pool and session service from the authentication setup described
+in the backend README. Construct dependencies in application setup, never from
+request data:
+
+```js
+const { createTaskRepository } = require('./repositories/tasks');
+const { createTaskService } = require('./tasks/service');
+
+const taskService = createTaskService({
+  sessions: sessionService,
+  tasks: createTaskRepository({ db }),
+});
+
+// Inside the API handler:
+const result = await taskService.createTask(accessTokenFromCookie, requestBody);
+// Return HTTP 201 with result after the promise succeeds.
+```
+
+Input is `{ title, description, assigneeId, priority, dueDate }`. The raw access
+token comes from the API's cookie handler. The service authenticates it through
+`sessionService.verifySession`; a request cannot supply its own actor, role,
+creator, assigning identity or initial status.
+
+The result is `{ task }`. The task has these fields:
+
+```js
+{
+  id: 41,                             // Numeric tasks.id
+  title: 'Monthly report',
+  description: 'Prepare the report.',
+  createdBy: 'verified-creator-uuid',   // app_users.id
+  priority: 'high',
+  status: 'pending',
+  startDate: null,
+  dueDate: '2026-12-13',
+  assignees: [{ id: 'assignee-user-uuid', name: 'Ayesha' }],
+}
+```
+
+Dates are returned as calendar strings, avoiding conversion through the Node
+server's timezone. The assignee list uses user UUIDs and database display names;
+the internal numeric employee ID is not part of the response. Creation accepts
+one initial assignee, while the array shape accommodates the schema's multiple
+assignment support. The API/frontend teammate should map these fields and the
+status/priority labels when replacing the current demo model.
+
+Before writing, the service rechecks the creator's current database profile and
+role. It resolves the assignee through `employees.user_id`, requiring an active
+application account, an active employee record and a supported role. Missing
+onboarding is a validation error; signup alone does not create an employee record.
+Managers/admins may create work for active onboarded users of any supported role.
+
+Both inserts use one checked-out PostgreSQL client. Shared row locks keep the
+creator's profile/role and assignee's profile/role/employee data stable until the
+transaction finishes. Auth HTTP calls and initial validation happen before the
+transaction. Each SQL statement has a local five-second timeout. The due date
+is checked again before inserting in case a lock wait crosses office midnight.
+
+Assignment failure rolls back task insertion. Any denial or database error
+releases the client; failed rollback removes the connection from the pool.
+The service returns public task data only after COMMIT succeeds.
+
+Session errors retain their safe auth codes. Insufficient creator permissions
+produce `FORBIDDEN` (403); invalid/inactive/unonboarded assignees produce
+`VALIDATION_ERROR` (400) with `fieldErrors.assigneeId`. Unexpected database/provider
+failures produce a safe `SERVICE_UNAVAILABLE` (503), with private diagnostics
+kept in the error's non-enumerable cause.
+
+If the connection fails during COMMIT, the server may not know whether the
+transaction committed. Do not automatically retry creation; request idempotency
+keys are not implemented in this checkpoint.
+
+## API teammate: list and inspect tasks
+
+Use the same task service with the raw access token from the cookie handler:
+
+```js
+const result = await taskService.listTasks(accessTokenFromCookie, requestQuery);
+// Return HTTP 200 with result.
+
+const detail = await taskService.getTask(accessTokenFromCookie, taskIdFromRoute);
+// Return HTTP 200 with detail ({ task }).
+```
+
+Both operations verify the supplied token and recheck the current profile/role
+under the transaction's shared locks. The verified user determines the SQL
+visibility scope. Admins, managers and HR can read workspace tasks; employees
+can read tasks assigned to their own user UUID, including shared tasks. A stale
+manager role cannot expose workspace tasks after a downgrade in the database.
+
+List input is an allowlist of optional filters:
+
+| Field | Accepted input | Default |
+| --- | --- | --- |
+| `search` | Literal case-insensitive text, at most 200 Unicode characters | Empty |
+| `status` | A database status or its screen label | All |
+| `priority` | A database priority or its screen label | All |
+| `assigneeId` | A user UUID | All within the user's visibility |
+| `limit` | Integer or canonical decimal string from 1 to 100 | 20 |
+| `beforeId` | A positive task ID or canonical decimal route string | First page |
+
+Empty strings and `All` remove status, priority and assignee filters. Omit
+`beforeId` for the first page; null is not a valid cursor. Identity, role, scope,
+creator and other query fields are ignored. Map the demo screen's `assignee`
+filter to `assigneeId` when connecting it.
+
+Search matches task title/description or assignee names. `%`, `_`, quotes and
+backslashes are literal text, not SQL wildcards. Every filter is a bound parameter.
+An assignee filter is ANDed with employee ownership: filtering another employee
+can find shared tasks, but never grants access to that employee's private tasks.
+
+The result has this shape:
+
+```js
+{
+  tasks: [/* same public task shape as creation */],
+  pagination: { limit: 20, hasMore: true, nextBeforeId: 42 },
+}
+```
+
+Tasks are ordered by descending numeric task ID. When `hasMore` is true, pass
+`nextBeforeId` as the next request's `beforeId`, keeping the same filters. When
+there is no further page, `nextBeforeId` is null. Reset the cursor when filters
+change or when refreshing to see newly created tasks.
+
+Visibility and filters are applied in SQL before ordering/limiting. The query
+loads one extra visible task to determine `hasMore`; no global task count is
+returned. Tasks appear once even with multiple assignees, and all assignee names
+are loaded in the same task query. Dates and the public response allowlist match
+creation. Private account/employee fields and tokens are excluded.
+
+`getTask` uses the same SQL visibility restriction. Missing tasks and tasks
+outside an employee's scope both produce `NOT_FOUND` (404). Invalid IDs/filters
+produce `VALIDATION_ERROR` (400); account/auth failures retain their safe codes;
+dependency errors produce `SERVICE_UNAVAILABLE` (503). The service additionally
+checks assignment access before returning task data, including the extra page row.
+
+## API teammate: update task status
+
+```js
+const result = await taskService.updateTaskStatus(
+  accessTokenFromCookie,
+  taskIdFromRoute,
+  requestBody,
+);
+// Return HTTP 200 with result ({ task }) after the promise succeeds.
+```
+
+Input is `{ status }`, accepting the screen labels or database values in the
+mapping below. Other fields, including actor, role, title, priority, assignments
+and claimed previous status, are ignored. Only status and its database update
+timestamp can be written by this operation.
+
+Managers/admins can change any workspace task's status, including cancelling work
+and reopening cancelled tasks. Employees can move their assigned tasks between
+`pending`, `in_progress` and `completed`; they cannot cancel work or change a
+cancelled task. HR remains read-only. These checks also apply when the requested
+status already equals the stored status.
+
+The service verifies the supplied token, validates the task ID/status, then checks
+the current database profile/role in the transaction. It locks the visible parent
+task with `FOR UPDATE`, followed by the existing assignments and their employee
+records with shared locks in assignment-ID order. Assignment ownership and the
+current task status are checked after these locks are acquired. All future task
+edit/delete/reassignment operations must use the same parent-first lock order.
+
+The UPDATE is guarded by the status read from the locked task, including null
+handling for legacy records. A repeated allowed status performs no UPDATE. The
+task is reloaded and checked for the expected status before COMMIT; the result
+uses the same public task shape as creation and lookup.
+
+Concurrent status requests are serialized at the task row. Each request checks
+the state obtained after waiting; for example, an employee cannot reopen a task
+cancelled by a manager while they were waiting. Later authorized requests may
+change the status again. This is not a client-supplied version check.
+
+Missing/out-of-scope tasks produce `NOT_FOUND` (404). Status actions forbidden on
+an assigned task, HR access and disabled/unsupported accounts produce `FORBIDDEN`
+(403). Invalid IDs/statuses produce `VALIDATION_ERROR` (400). Dependency failures,
+zero-row updates and inconsistent reloads produce safe `SERVICE_UNAVAILABLE`
+(503) errors and roll back the transaction. Connection errors during COMMIT can
+still leave the outcome uncertain, as described for task creation above.
+
+## API teammate: edit details and reassign
+
+```js
+const result = await taskService.updateTask(
+  accessTokenFromCookie,
+  taskIdFromRoute,
+  requestBody,
+);
+// Return HTTP 200 with result ({ task }) after the promise succeeds.
+```
+
+Send the complete form: `{ title, description, assigneeId, priority, dueDate }`.
+An omitted priority uses the same `medium` default as creation. Managers/admins
+can edit workspace tasks; employees and HR cannot. Creator identity, task status,
+start date, assigning identity and audit fields cannot be supplied by the client.
+Editing/reassignment preserves the task's current status and creator.
+
+The same transaction holds the actor's profile/role, the parent task, existing
+assignments/employee links, and the selected active assignee's profile/role and
+employee record. A missing/inactive/unonboarded target is a validation error.
+All checks finish before detail or assignment writes start.
+
+An overdue task can keep its stored due date while other fields change. A newly
+introduced due date must be today or later in `Asia/Dhaka`, and cannot precede
+the task's stored start date. Dates are checked against the locked task after
+waiting for locks. A caller-supplied `existingDueDate` or `startDate` has no effect.
+
+Reassignment preserves other users' assignments:
+
+- With one current assignee, selecting a different user replaces that assignment.
+- Selecting an already assigned user without a replacement pointer keeps all
+  current assignments, including co-assignees. Unchanged rows keep their original
+  `assigned_by` and `assigned_at` fields.
+- For a shared task, selecting a new user requires `replaceAssigneeId`, the user
+  UUID of the specific existing assignee being replaced. Only that row is removed.
+- If the selected target is already a co-assignee, an explicit replacement removes
+  the old row and keeps the target's existing row without creating duplicates.
+- An unassigned task can receive an active user without a replacement pointer.
+
+An ambiguous replacement or a `replaceAssigneeId` that is no longer assigned
+produces `CONFLICT` (409). Refresh the task/assignment choices before submitting
+again. No task details or assignment rows are changed on this error. The current
+single-assignee demo form needs no extra field for ordinary single-assignee tasks;
+a shared-task interface must provide the explicit replacement choice when needed.
+
+The service updates only title, description, priority, due date and the database
+update timestamp, removes only the selected old assignment, and creates any new
+assignment using the verified manager/admin's UUID. It reloads and checks details,
+status and the expected assignee set before COMMIT. Detail or reassignment failure
+rolls back all changes. Concurrent status updates follow the same parent-first
+lock order, so a former assignee cannot retain update access after reassignment.
+
+Missing tasks produce `NOT_FOUND` (404); invalid fields/assignees produce
+`VALIDATION_ERROR` (400); unsupported roles or disabled accounts produce
+`FORBIDDEN` (403). Unexpected dependency failures, zero-row writes and inconsistent
+reloads produce safe `SERVICE_UNAVAILABLE` (503) errors. The earlier COMMIT
+uncertainty note applies to editing too.
+
+## API teammate: delete a task
+
+```js
+const result = await taskService.deleteTask(accessTokenFromCookie, taskIdFromRoute);
+// Return HTTP 200 with { message: 'Task deleted.', taskId: 41 }.
+```
+
+Only a verified, active manager/admin can delete. The service checks the role
+before obtaining a connection, then rechecks the database profile/role inside
+the transaction. The task ID is validated and bound as a SQL parameter. A request
+body cannot supply a different actor or override permissions.
+
+Deletion takes the same parent-task lock followed by assignment/employee locks
+used by other task mutations. It deletes only the locked task ID, then verifies
+that the task is no longer visible before COMMIT. Existing `ON DELETE CASCADE`
+foreign keys remove that task's assignments and comments in the same database
+transaction. This is permanent deletion, matching the demo's delete action.
+The API/frontend teammate should keep the existing delete-confirmation flow.
+
+Success is returned only after COMMIT. Missing/already-deleted tasks return
+`NOT_FOUND` (404); invalid IDs return `VALIDATION_ERROR` (400); unsupported roles,
+disabled accounts or a role downgrade return `FORBIDDEN` (403). Unexpected database
+failures, zero-row deletion and inconsistent reloads produce a safe
+`SERVICE_UNAVAILABLE` (503) and roll back the transaction. A concurrent request
+waiting for a deleted task receives not found after it acquires the lock.
+The earlier note about an uncertain COMMIT response also applies to deletion.
+
+## Input rules
+
+`validateTaskInput(input, { now, existingDueDate })` validates the full create/edit
+form and returns only `{ title, description, assigneeId, priority, dueDate }`.
+
+`validateTaskEditInput(input)` performs initial form/calendar validation and
+normalizes the optional `replaceAssigneeId` UUID. It deliberately defers the
+past-date policy until the service has locked the stored task. Do not use this
+prevalidation alone as an API write operation.
+
+- Title: required, trimmed, at most 200 Unicode characters, matching `tasks.title`.
+- Description: required, trimmed, at most 5,000 Unicode characters. Line breaks
+  and tabs are allowed; invalid Unicode and other control characters are rejected.
+- Assignee: a user UUID, normalized to lowercase. This is an `app_users.id`, not
+  a demo ID or the numeric `employees.id`. The creation service checks account
+  existence, active status and employee onboarding in the database transaction.
+- Priority: `low`, `medium`, `high` or `urgent`; the corresponding screen labels
+  (`Low`, `Medium`, `High`, `Urgent`) are also accepted. Missing priority defaults
+  to `medium`.
+- Due date: a real date in exact `YYYY-MM-DD` format, today or later according to
+  the office calendar in `Asia/Dhaka`. An edit may keep its stored overdue date;
+  it cannot introduce another past date. Supply `existingDueDate` only from the
+  stored task. A request-body field with that name has no effect.
+
+IDs, creator/assigner identity, display names, start date, status and audit fields
+are excluded from this form's output. Creation assigns `pending` status and the
+authenticated creator on the server.
+
+`validateTaskStatusInput({ status })` returns only the normalized database status:
+
+| Screen label | Database value |
+| --- | --- |
+| To Do | `pending` |
+| In Progress | `in_progress` |
+| Completed | `completed` |
+| Cancelled | `cancelled` |
+
+Database values are also accepted directly. Cancelled status and Urgent priority
+are supported by the existing database but are not currently offered by the task
+screen. The API/frontend teammate can use the same mapping when displaying data.
+
+`validateTaskId(value)` accepts a positive PostgreSQL integer ID, either as a
+number or its canonical decimal route string. Values outside `1..2147483647`,
+demo IDs, UUIDs, leading zeroes and alternate numeric formats are rejected.
+
+Invalid inputs produce `AppError` with `VALIDATION_ERROR` and safe `fieldErrors`.
+
+## Permission rules
+
+These are internal policy helpers, not authentication entry points. The task
+service obtains `actor` from `sessionService.verifySession` and checks database
+facts inside the transaction. Never pass a request body, browser demo user, JWT
+metadata or caller-supplied assignment list as trusted policy input.
+
+| Action | Admin / Manager | HR | Employee |
+| --- | --- | --- | --- |
+| Read tasks | Workspace | Workspace | Assigned tasks |
+| Create, edit, assign, delete | Allowed | Denied | Denied |
+| Change task status | Allowed | Denied | Assigned tasks |
+| Cancel or reopen cancelled work | Allowed | Denied | Denied |
+
+This follows the current screen's workspace-wide manager/admin access. It does
+not introduce a department restriction. Employee status changes may move between
+`pending`, `in_progress` and `completed`, matching the screen's existing dropdown.
+
+`assertCanRequestTaskStatusChange(actor)` gates roles before accessing a task.
+`assertCanManageTasks(actor)`, `assertCanReadTask(actor, task)` and
+`assertCanUpdateTaskStatus(actor, task, status)` throw on denied access.
+`task.assigneeIds` is an array of user UUIDs derived from database assignments;
+it can contain multiple assignees. Creator/display fields never grant ownership.
+
+`getTaskReadScope(actor)` returns `{ assigneeUserId: userUuid }` for employees
+and `{ assigneeUserId: null }` for other supported roles. The repository must
+apply this scope before pagination and returning task lists. Inactive accounts
+and unsupported roles are always denied.
+
+## Database handoff
+
+Table definitions and constraints were inspected read-only on 2026-12-12:
+
+- `tasks.id` and `employees.id` are PostgreSQL integers; `app_users.id` is a UUID.
+- `tasks.title` is `varchar(200)`; priority and status have database check constraints.
+- `task_assignments` links `tasks.id` to `employees.id` and records the assigning
+  user's UUID. Its unique key is `(task_id, employee_id)`, permitting multiple
+  employees per task.
+- The inspected foreign keys from `task_assignments.task_id` and
+  `task_comments.task_id` to `tasks.id` both use `ON DELETE CASCADE`.
+- Resolve the submitted assignee UUID through `employees.user_id`. Signup alone
+  does not create employee onboarding records. Users of any supported role can
+  be assigned work if they have the required active records.
+- Creation/editing check active records, use parameterized SQL and preserve task /
+  assignment consistency in a transaction. Editing respects the existing
+  start/due-date database constraint and preserves unrelated assignments.
+
+## Verification
+
+Run `npm --prefix backend test` from the repository root. Automated task tests
+combine the real repository/service code with simulated Auth and PostgreSQL
+dependencies. They cover permissions, stale role/activation changes, onboarding,
+parameter binding, transaction rollback, broken connection cleanup, uncertain
+commit responses, scoped reads, literal search, cursor pagination, status changes
+and simulated concurrent cancellation/update, reassignment/update and deletion/update races. Edit
+tests cover overdue dates, shared assignments, audit preservation, stale replacement
+conflicts and atomic rollback. Deletion tests model cascading assignment/comment
+removal and rollback, preserving unrelated tasks and their related records.
+They do not access live accounts, tasks, assignments or comments.
+
+The twelve repository SQL statements were also validated against the configured
+database using `EXPLAIN` without `ANALYZE` on 2026-12-12. This checks SQL planning
+against the real schema; it does not execute the inserts or establish a live
+creation/read/status/edit/delete test. List and lookup queries were checked with four combinations
+of scope/filter parameters, including workspace reads and restricted employee
+reads. The three status statements were checked with five scope/status combinations,
+including a null previous status. Editing and the updated task-date lock query were
+checked with four parameter combinations. The task deletion query was also planned
+without execution. Cascade definitions were inspected in the real schema; actual
+deletion/cascade behavior remains a live integration test. Live tests need
+dedicated manager and onboarded assignee accounts and disposable task data.
+No schema, constraint or Supabase Auth changes were made by this work.
+
+References: [node-postgres transactions](https://node-postgres.com/features/transactions),
+[PostgreSQL row locks](https://www.postgresql.org/docs/current/explicit-locking.html#LOCKING-ROWS),
+[transaction isolation](https://www.postgresql.org/docs/current/transaction-iso.html),
+[foreign-key actions](https://www.postgresql.org/docs/current/ddl-constraints.html#DDL-CONSTRAINTS-FK),
+[ordered pagination](https://www.postgresql.org/docs/current/queries-limit.html).
