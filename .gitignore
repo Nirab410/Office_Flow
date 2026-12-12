@@ -16,3 +16,5 @@ Thumbs.db
 INSTRUCTION/
 /README.md
 OfficeFlow_Gap_Analysis_Report.pdf
+node_modules/
+.env
