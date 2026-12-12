@@ -1,10 +1,101 @@
-# Meeting-room backend: validation and permissions
+# Meeting-room backend: validation and booking creation
 
 This checkpoint implements booking/room form validation, office-clock and interval
-helpers, and internal permission rules. Database repositories, transactional
-booking/cancellation, room management services, public queries and API routes are
-later checkpoints. The React screen still uses demo data. These helpers alone do
-not authenticate HTTP requests, save bookings or prevent concurrent double booking.
+helpers, internal permission rules and transactional booking creation. Cancellation,
+room management, public queries and API routes are later checkpoints. The React
+screen still uses demo data. Pure helpers alone cannot authenticate/save a booking;
+use the service below for verified identity and database conflict prevention.
+
+## API teammate: create a booking
+
+Use the database pool and configured session service described in the backend
+README. Construct this once during application setup:
+
+```js
+const { createRoomRepository } = require('./repositories/rooms');
+const { createRoomService } = require('./rooms/service');
+
+const roomService = createRoomService({
+  sessions: sessionService,
+  rooms: createRoomRepository({ db }),
+});
+
+const result = await roomService.createBooking(accessTokenFromCookie, request.body);
+// Return HTTP 201 with result after the promise succeeds.
+```
+
+The raw access token must come from the authenticated cookie transport. A claimed
+request user or demo identity is not an authentication input. The service verifies
+the session, validates the form, then rechecks/locks the current application
+profile and role inside the transaction. All four supported active roles can book
+as themselves. No employee onboarding row is required: the organizer FK references
+`app_users`. Request-body organizer/status/room-name/availability fields are ignored.
+
+Creation returns this public shape:
+
+```js
+{
+  booking: {
+    id: 100,
+    roomId: 1,
+    roomName: 'Summit Room',
+    bookedById: 'verified-user-uuid',
+    bookedBy: 'Ayesha',
+    date: '2026-12-15',
+    startTime: '10:00',
+    endTime: '11:00',
+    purpose: 'Project planning',
+    status: 'scheduled',
+    createdAt: '2026-12-13T04:35:59.999Z',
+  },
+}
+```
+
+Booking/room IDs are database integers; `bookedById` is the organizer's user UUID.
+Display names come from the locked room/profile records. `createdAt` is generated
+by PostgreSQL and returned as an ISO timestamp. The DTO excludes raw/internal
+columns, provider data, session values and meeting links. This creation DTO uses
+the minute-resolution form contract; legacy request reads will be a separate
+checkpoint with full stored-time handling.
+
+The repository uses one checked-out PostgreSQL client, explicit READ COMMITTED
+isolation and a five-second timeout for each statement. It locks the current
+profile/role with shared locks, then the requested `meeting_rooms` row with
+`FOR UPDATE`. After that room lock, the conflict query sees a previous lock
+holder's newly committed reservation. Different rooms have separate mutexes.
+
+Room availability must be exactly true. The service checks native database DATE
+and TIME values for the selected room and date, using half-open overlap. Existing
+seconds/fractions are retained during comparisons. Only a status explicitly equal
+to `cancelled` frees a slot; scheduled/completed records and legacy null status
+still block conflicting times. Adjacent slots, different rooms and different dates
+do not conflict. Organizer identity does not change room occupancy.
+
+The clock/date/start are revalidated after acquiring the room lock and again
+immediately before insertion, so a waited-for start minute or prior office date
+cannot silently become a new reservation. The insert maps purpose to title,
+derives the organizer UUID, and writes the literal initial status `scheduled`.
+Inserted values and the public DTO are checked before COMMIT. There are no room,
+employee, participant or configuration writes in booking creation.
+
+All room/booking writers must follow the same room mutex protocol, including
+future cancellation, rescheduling and room-maintenance updates. Direct database
+or Data API writes need equivalent coordination; the existing schema has no
+overlap exclusion constraint. This checkpoint makes no schema changes.
+
+Invalid input uses `VALIDATION_ERROR` (400); missing rooms use `NOT_FOUND` (404);
+maintenance/null availability and overlapping reservations use `CONFLICT` (409).
+The overlap error includes `fieldErrors.form`, and unavailable rooms include
+`fieldErrors.roomId`. Auth errors retain their safe codes. Unexpected provider/
+database failures or inconsistent results use `SERVICE_UNAVAILABLE` (503), without
+private diagnostics in the public error. The API should use the safe `AppError`
+code/message/fieldErrors and avoid logging tokens or complete purposes/bodies.
+
+Failure rolls back the insertion; a failed rollback removes the unsafe connection
+from the pool. Success is returned only after COMMIT. A lost COMMIT response is
+uncertain: the service does not automatically retry. Refresh the reservation list
+once the read API is wired. Retrying the same slot while that committed booking
+still occupies it returns `CONFLICT` rather than creating a duplicate reservation.
 
 ## Booking form contract
 
@@ -41,7 +132,7 @@ This matches the existing `meetings.title` column used for the form's purpose.
 Invalid Unicode/control characters are rejected. Errors do not echo the purpose.
 The result excludes organizer identity, role, room name/availability, status,
 IDs/audit fields and meeting links supplied outside the supported form fields.
-The future service must derive these values from authenticated/database facts.
+The service derives these values from authenticated/database facts.
 
 ## Room form contract
 
@@ -72,7 +163,7 @@ case-sensitive. The room-writing checkpoint must enforce that UI rule atomically
 
 Actors must be verified server users with a valid user UUID, `active: true` and
 one supported lowercase role. Do not pass a browser demo user, request-body role,
-display name or editable Auth metadata into a policy. Future service methods
+display name or editable Auth metadata into a policy. Service methods
 must call `sessionService.verifySession(rawAccessToken)` and recheck the current
 `app_users`/`roles` records inside their transactions.
 
@@ -103,7 +194,7 @@ database change has occurred.
 `assertRoomBookable(room)` requires a database room object with
 `isAvailable === true`. Missing rooms use `NOT_FOUND`; false, null or malformed
 availability uses `CONFLICT` with a safe `roomId` error. Availability must come
-from a locked room record in the future service. Switching a room to maintenance
+from the locked room record in the booking service. Switching a room to maintenance
 must block new reservations while retaining existing ones, as the UI specifies.
 
 Missing/invalid actor identities use `UNAUTHENTICATED`; inactive accounts and
@@ -123,11 +214,11 @@ contained and partially overlapping slots conflict. Adjacent slots such as
 times or reversed/empty intervals throw `TypeError`; validation produces safe
 client errors before these calculations.
 
-This helper compares canonical form intervals only. The future database conflict
-query must compare the native DATE/TIME columns at their full stored precision;
-existing seconds/fractions must not be truncated away. It must check the requested
-room/date, use `new_start < existing_end AND new_end > existing_start`, and handle
-cancelled reservations according to the transaction service's stored-state rules.
+This helper compares canonical form intervals only. The database conflict query
+compares native DATE/TIME columns at their full stored precision, preserving
+existing seconds/fractions. It checks the requested room/date using
+`new_start < existing_end AND new_end > existing_start` and ignores only explicit
+cancelled reservations.
 Two concurrent clients cannot rely on a previously loaded availability list or
 this pure helper for exclusion. Creation/cancellation/room edits must use a
 consistent room-first lock order; recheck clock, availability and conflicts after
@@ -156,19 +247,27 @@ Schema metadata was inspected read-only on 2026-12-13:
 The existing schema has no inspected overlap exclusion constraint. The separate
 date/time fields carry no timezone, so new reservations will use the explicit
 Dhaka office-time convention. API/frontend integration must use that same zone;
-the current demo uses the browser's local clock. The foundation does not change
+the current demo uses the browser's local clock. This checkpoint does not change
 existing records or infer the intended timezone of older reservations.
 
-Next checkpoints are transactional booking creation and conflict prevention,
-reservation reads/cancellation, then room management and API handoff. No schema
-changes, new dependencies or live application-data reads/writes were performed
-for this foundation. Only schema metadata was inspected.
+Next checkpoints are reservation reads/cancellation, then room management and
+the full API handoff. No schema changes or new dependencies were needed.
 
 Run `npm --prefix backend test` from the repository root. Tests cover role and
 ownership boundaries, malformed identities, numeric ID/capacity limits, Unicode
 text, exact date/time formats, Dhaka midnight/New Year, future starts, same-day
-ranges and half-open overlap. These are tests of reusable rules; live booking
-workflow and HTTP/frontend integration remain unverified.
+ranges and half-open overlap. Booking creation tests combine the production
+service/repository with simulated Auth/PostgreSQL dependencies. They cover
+server-owned identity, availability changes, native-time precision, competing
+requests for one/different rooms, rollback and uncertain COMMIT responses.
+
+All four creation SQL statements passed `EXPLAIN` without `ANALYZE` against the
+configured schema in a read-only transaction on 2026-12-13. This validates query
+planning without executing application reads/inserts. No live bookings/accounts
+were read or changed by the verification. Simulated concurrency tests and query
+planning do not replace live workflow testing with dedicated authenticated users;
+that testing and HTTP/frontend integration remain pending.
 
 References: [PostgreSQL date/time types](https://www.postgresql.org/docs/current/datatype-datetime.html),
-[transaction lock ordering](https://www.postgresql.org/docs/current/explicit-locking.html#LOCKING-DEADLOCKS).
+[transaction lock ordering](https://www.postgresql.org/docs/current/explicit-locking.html#LOCKING-DEADLOCKS),
+[read-committed behavior](https://www.postgresql.org/docs/current/transaction-iso.html#XACT-READ-COMMITTED).

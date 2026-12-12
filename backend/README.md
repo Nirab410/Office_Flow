@@ -19,11 +19,11 @@ Request lists/lookups enforce current visibility, and yearly balance summaries
 always belong to the signed-in user. HTTP/frontend integration and live workflow
 verification remain pending.
 
-Meeting-room form validation, office-time/overlap helpers and internal permission
-rules are documented in [`rooms/README.md`](rooms/README.md). They follow the
-current shared room-booking screen and inspected `meeting_rooms`/`meetings`
-schema. Transactional booking, room management and public query services are
-the next checkpoints; these helpers do not yet save or prevent concurrent bookings.
+Meeting-room validation, permissions and transactional booking creation are
+documented in [`rooms/README.md`](rooms/README.md). Creation locks the room,
+rechecks availability/overlap and saves the verified organizer's scheduled
+reservation. Reservation reads/cancellation and room management are next;
+HTTP/frontend integration and live workflow verification remain pending.
 
 ## Current implementation: registration, login and session services
 
