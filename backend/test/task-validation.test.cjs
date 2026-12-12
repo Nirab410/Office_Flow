@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { validateTaskInput, validateTaskStatusInput, validateTaskId } = require('../tasks/validation');
+const { validateTaskInput, validateTaskStatusInput, validateTaskId, validateTaskListInput } = require('../tasks/validation');
 const { AppError, ERROR_CODES } = require('../lib/app-error');
 
 const ID = 'df350f34-70d2-438c-85fa-212c53b6039a';
@@ -96,5 +96,41 @@ test('task IDs accept positive PostgreSQL integer IDs and canonical route string
   for (const id of [1, '1', 2147483647, '2147483647']) assert.equal(validateTaskId(id), Number(id));
   for (const id of [undefined, null, true, [], {}, 0, -1, 1.5, 2147483648, '01', '1e0', '0x10', '+1', '1 ', '1\n', ID, 'task-1']) {
     assert.throws(() => validateTaskId(id), invalidField('taskId'));
+  }
+});
+
+test('list filters have bounded defaults and exclude caller-supplied visibility/identity fields', () => {
+  assert.deepEqual(validateTaskListInput(), { search: '', status: null, priority: null, assigneeId: null, beforeId: null, limit: 20 });
+  assert.deepEqual(validateTaskListInput({ search: '  Report  ', status: 'In Progress', priority: 'High',
+    assigneeId: ID.toUpperCase(), beforeId: '42', limit: '100', role: 'admin', scope: { assigneeUserId: null }, userId: ID,
+  }), { search: 'Report', status: 'in_progress', priority: 'high', assigneeId: ID, beforeId: 42, limit: 100 });
+  assert.deepEqual(validateTaskListInput({ status: 'All', priority: '', assigneeId: 'All' }),
+    { search: '', status: null, priority: null, assigneeId: null, beforeId: null, limit: 20 });
+});
+
+test('invalid list filters are reported together with safe field errors', () => {
+  assert.throws(() => validateTaskListInput({ search: 'x'.repeat(201), status: 'Done', priority: 'toString',
+    assigneeId: 'employee-1', beforeId: '01', limit: '101',
+  }), error => {
+    assert.equal(error.code, ERROR_CODES.VALIDATION_ERROR);
+    assert.deepEqual(Object.keys(error.fieldErrors).sort(), ['assigneeId', 'beforeId', 'limit', 'priority', 'search', 'status']);
+    return true;
+  });
+});
+
+test('list limits cannot request unbounded pages or alternate numeric formats', () => {
+  for (const limit of [0, -1, 101, 1.5, null, [], '01', '+1', '1e1', '1 ', '1\n', '1000']) {
+    assert.throws(() => validateTaskListInput({ limit }), invalidField('limit'));
+  }
+  for (const beforeId of [null, '', '0', '-1', '1\n', '2147483648']) {
+    assert.throws(() => validateTaskListInput({ beforeId }), invalidField('beforeId'));
+  }
+});
+
+test('search text is bounded Unicode and remains literal instead of being interpreted as SQL', () => {
+  assert.equal(validateTaskListInput({ search: '🙂'.repeat(200) }).search, '🙂'.repeat(200));
+  assert.equal(validateTaskListInput({ search: "100%_draft' OR true --" }).search, "100%_draft' OR true --");
+  for (const search of [42, null, [], 'bad\u0000value', 'bad\ud800value', '🙂'.repeat(201)]) {
+    assert.throws(() => validateTaskListInput({ search }), invalidField('search'));
   }
 });

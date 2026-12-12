@@ -1,4 +1,16 @@
-/** PostgreSQL task writes. Every operation in a callback uses one checked-out client. */
+const TASK_FIELDS = `task.id, task.title, task.description, task.created_by AS "createdBy",
+  task.priority, task.status,
+  to_char(task.start_date, 'YYYY-MM-DD') AS "startDate",
+  to_char(task.due_date, 'YYYY-MM-DD') AS "dueDate",
+  COALESCE((
+    SELECT jsonb_agg(jsonb_build_object('id', profile.id, 'name', profile.full_name) ORDER BY profile.id)
+    FROM public.task_assignments AS assignment
+    JOIN public.employees AS employee ON employee.id = assignment.employee_id
+    JOIN public.app_users AS profile ON profile.id = employee.user_id
+    WHERE assignment.task_id = task.id
+  ), '[]'::jsonb) AS assignees`;
+
+/** Every operation in a callback uses one checked-out client. */
 function createTaskRepository({ db } = {}) {
   if (!db || typeof db.connect !== 'function') throw new TypeError('A PostgreSQL connection pool is required.');
 
@@ -13,7 +25,7 @@ function createTaskRepository({ db } = {}) {
       await client.query("SET LOCAL statement_timeout = '5s'");
 
       const store = {
-        async lockCreatorProfile(userId) {
+        async lockUserProfile(userId) {
           const result = await client.query(`
             SELECT profile.id, profile.full_name AS name,
                    application_role.role_name AS role, profile.is_active AS active
@@ -22,6 +34,51 @@ function createTaskRepository({ db } = {}) {
             WHERE profile.id = $1
             FOR SHARE OF profile, application_role
           `, [userId]);
+          return result.rows[0] ?? null;
+        },
+
+        async listVisibleTasks({ scope, filters }) {
+          const result = await client.query(`
+            SELECT ${TASK_FIELDS}
+            FROM public.tasks AS task
+            WHERE ($1::uuid IS NULL OR EXISTS (
+              SELECT 1 FROM public.task_assignments AS visible_assignment
+              JOIN public.employees AS visible_employee ON visible_employee.id = visible_assignment.employee_id
+              WHERE visible_assignment.task_id = task.id AND visible_employee.user_id = $1
+            ))
+            AND ($2::text IS NULL OR task.status = $2)
+            AND ($3::text IS NULL OR task.priority = $3)
+            AND ($4::uuid IS NULL OR EXISTS (
+              SELECT 1 FROM public.task_assignments AS filtered_assignment
+              JOIN public.employees AS filtered_employee ON filtered_employee.id = filtered_assignment.employee_id
+              WHERE filtered_assignment.task_id = task.id AND filtered_employee.user_id = $4
+            ))
+            AND ($5::text = '' OR strpos(lower(COALESCE(task.title, '') || ' ' || COALESCE(task.description, '')), lower($5)) > 0
+              OR EXISTS (
+                SELECT 1 FROM public.task_assignments AS search_assignment
+                JOIN public.employees AS search_employee ON search_employee.id = search_assignment.employee_id
+                JOIN public.app_users AS search_profile ON search_profile.id = search_employee.user_id
+                WHERE search_assignment.task_id = task.id AND strpos(lower(search_profile.full_name), lower($5)) > 0
+              ))
+            AND ($6::integer IS NULL OR task.id < $6)
+            ORDER BY task.id DESC
+            LIMIT $7::integer
+          `, [scope.assigneeUserId, filters.status, filters.priority, filters.assigneeId,
+            filters.search, filters.beforeId, filters.limit + 1]);
+          return result.rows;
+        },
+
+        async findVisibleTask({ taskId, scope }) {
+          const result = await client.query(`
+            SELECT ${TASK_FIELDS}
+            FROM public.tasks AS task
+            WHERE task.id = $1
+            AND ($2::uuid IS NULL OR EXISTS (
+              SELECT 1 FROM public.task_assignments AS visible_assignment
+              JOIN public.employees AS visible_employee ON visible_employee.id = visible_assignment.employee_id
+              WHERE visible_assignment.task_id = task.id AND visible_employee.user_id = $2
+            ))
+          `, [taskId, scope.assigneeUserId]);
           return result.rows[0] ?? null;
         },
 
