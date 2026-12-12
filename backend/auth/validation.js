@@ -52,6 +52,22 @@ function readEmail(value, fieldErrors) {
   return email;
 }
 
+function readName(value, fieldErrors) {
+  const name = typeof value === 'string' ? value.trim() : '';
+  if (!name || name.length > MAX_NAME_LENGTH * 2 || !name.isWellFormed()
+    || CONTROL_CHARACTERS.test(name) || Array.from(name).length > MAX_NAME_LENGTH) {
+    fieldErrors.name = 'Enter a name of at most 120 characters.';
+  }
+  return name;
+}
+
+function validateProfileName(value) {
+  const fieldErrors = {};
+  const name = readName(value, fieldErrors);
+  failIfInvalid(fieldErrors);
+  return name;
+}
+
 /** Validate a new password without trimming or otherwise changing the secret. */
 function validateNewPassword(password) {
   const message = passwordError(password, MIN_PASSWORD_LENGTH, MAX_NEW_PASSWORD_BYTES);
@@ -63,11 +79,7 @@ function validateNewPassword(password) {
 function validateRegistrationInput(input) {
   requireObject(input);
   const fieldErrors = {};
-  const name = typeof input.name === 'string' ? input.name.trim() : '';
-  if (!name || name.length > MAX_NAME_LENGTH * 2 || !name.isWellFormed()
-    || CONTROL_CHARACTERS.test(name) || Array.from(name).length > MAX_NAME_LENGTH) {
-    fieldErrors.name = 'Enter a name of at most 120 characters.';
-  }
+  const name = readName(input.name, fieldErrors);
   const email = readEmail(input.email, fieldErrors);
   const message = passwordError(input.password, MIN_PASSWORD_LENGTH, MAX_NEW_PASSWORD_BYTES);
   if (message) fieldErrors.password = message;
@@ -88,4 +100,4 @@ function validateLoginInput(input) {
   return { email, password: input.password };
 }
 
-module.exports = { validateRegistrationInput, validateLoginInput, validateNewPassword };
+module.exports = { validateRegistrationInput, validateLoginInput, validateNewPassword, validateProfileName };

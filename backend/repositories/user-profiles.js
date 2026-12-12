@@ -21,7 +21,18 @@ function createUserProfileRepository({ db } = {}) {
     return result.rowCount === 1;
   }
 
-  return { assertEmployeeRole, ensureEmployeeProfile };
+  async function findByUserId(userId) {
+    const result = await db.query(`
+      SELECT profile.id, profile.full_name AS name,
+             application_role.role_name AS role, profile.is_active AS active
+      FROM public.app_users AS profile
+      JOIN public.roles AS application_role ON application_role.id = profile.role_id
+      WHERE profile.id = $1
+    `, [userId]);
+    return result.rows[0] ?? null;
+  }
+
+  return { assertEmployeeRole, ensureEmployeeProfile, findByUserId };
 }
 
 module.exports = { createUserProfileRepository };

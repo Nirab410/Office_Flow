@@ -4,11 +4,13 @@ Node.js 24, CommonJS (`require` / `module.exports`), PostgreSQL and Supabase Aut
 The backend owns validation, application profiles, roles and business rules.
 Supabase Auth owns passwords, email confirmation and authentication sessions.
 
-## Current step: registration
+## Current implementation: registration and login
 
 The registration service calls Supabase Auth and provisions an Employee profile
-in the existing database. Login, logout, session verification, HTTP endpoints
-and frontend integration are later steps. The React login screen is still a demo.
+in the existing database. Login verifies credentials and application access, then
+supplies a private session to the API layer. Logout, request-session verification,
+session refresh, HTTP endpoints and frontend integration are later steps. The
+React login screen is still a demo.
 
 The previous custom password-hashing implementation has been removed. Application
 code must not hash passwords before sending them to Supabase or insert credentials
@@ -94,6 +96,57 @@ The auth client factory creates a fresh client for each registration, with
 persistent sessions, automatic refresh and URL session detection disabled.
 No user session is shared between requests.
 
+## API teammate: connect login
+
+Create the login service with the same client factory and profile repository:
+
+```js
+const { createLoginService } = require('./auth/login');
+const loginService = createLoginService({
+  createAuthClient: createSupabaseAuthClient,
+  profiles: createUserProfileRepository({ db }),
+});
+
+const result = await loginService.login(requestBody);
+// Use result.session in the server's cookie handler.
+// Return only { user: result.user } as the HTTP response body.
+```
+
+Input is `{ email, password }`. Supabase's `signInWithPassword` verifies credentials
+with the Auth server. Each login uses a separate client. Requests cannot supply
+their own user ID, role or active flag.
+
+The public `user` has `{ id, name, email, role, active }`. Roles come from
+`app_users` joined to `roles`, not editable Auth metadata or incoming request data.
+`Admin`, `Manager`, `HR`, and `Employee` map to `admin`, `manager`, `hr`, and
+`employee`. Disabled/null-active profiles and unsupported roles cannot sign in.
+The profile's UUID must match the authenticated identity.
+
+The API can read `result.session`, containing `accessToken`, `refreshToken`,
+`expiresAt` (Unix seconds), and `tokenType`. This property is non-enumerable:
+ordinary JSON serialization or object spreading exposes only the safe user view.
+Do not log or return session values. The API teammate owns HttpOnly cookie setup,
+Secure cookies in HTTPS deployments, SameSite/CSRF protection, cookie removal,
+and credentialed frontend requests. React will use the Node API for authentication
+rather than managing a separate browser Supabase session.
+
+Expired, missing or inconsistent provider sessions fail closed. Credential
+failures use a generic `UNAUTHENTICATED` error, rate limits use `RATE_LIMITED`, and
+provider/database failures use `SERVICE_UNAVAILABLE`. If a successful password
+check is later denied by application checks, the service attempts local session
+revocation. Cleanup failure never grants access or exposes tokens.
+
+For a verified Auth account with no profile, login retries Employee profile
+provisioning and loads the profile again. Validated `full_name` metadata is used
+only as a display name; invalid/missing names fall back to `OfficeFlow employee`.
+Roles come from the database. Existing profiles, disabled status and roles are
+preserved by the repository's conflict handling.
+
+This login function is not authorization middleware for future requests. Those
+requests must verify the supplied session and current application access.
+Session refresh and logout are the next steps; a cookie or persisted browser
+demo role must not substitute for server verification.
+
 ## Database teammate: existing-schema behavior
 
 The live schema was inspected on 2026-12-12:
@@ -118,8 +171,8 @@ database owner must configure RLS and grants for that access path too.
 
 Auth account creation and profile insertion are separate operations. A profile
 failure returns a service error; the Auth account may already exist. Do not delete
-the account automatically. Login will need to retry idempotent profile provisioning
-after verifying the user. Employee onboarding records in `employees` remain a
+the account automatically. Login retries idempotent profile provisioning after
+verifying the user's credentials. Employee onboarding records in `employees` remain a
 separate workflow.
 
 ## Errors and testing
@@ -143,11 +196,13 @@ cookie handling and generic HTTP 500 responses for unexpected failures.
 
 Automated tests use fake Auth/database dependencies and never register live
 accounts. Config tests also construct the pinned SDK client without contacting
-Auth. Live signup and profile persistence still need an integration test after
+Auth. Login tests use simulated credentials, roles and sessions. Live signup,
+login and profile persistence still need integration tests after
 configuration and agreement on a dedicated test account. Manual database checks
 remain `node backend/test-db.js` and `node backend/check-table.js`.
 
 References: [Supabase signup](https://supabase.com/docs/reference/javascript/auth-signup),
+[password sign-in](https://supabase.com/docs/reference/javascript/auth-signinwithpassword),
 [user profiles](https://supabase.com/docs/guides/auth/managing-user-data),
 [password storage](https://supabase.com/docs/guides/auth/password-security),
 [password length guidance](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html#implement-proper-password-strength-controls),
