@@ -11,6 +11,14 @@ pagination. Editing supports atomic reassignment while preserving co-assignees.
 Core task service methods are implemented; HTTP/frontend integration and live
 workflow verification remain pending.
 
+Leave validation, permissions, calendar calculations, submission, review and reads are
+documented in [`leave/README.md`](leave/README.md). Submission checks active
+onboarding, overlaps and yearly allowances. Approval rechecks usage and updates
+the request and yearly balances together; rejection does not change balances.
+Request lists/lookups enforce current visibility, and yearly balance summaries
+always belong to the signed-in user. HTTP/frontend integration and live workflow
+verification remain pending.
+
 ## Current implementation: registration, login and session services
 
 The registration service calls Supabase Auth and provisions an Employee profile
