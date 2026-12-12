@@ -44,8 +44,14 @@ function assertCanReadTask(actor, task) {
   if (actor.role === 'employee' && !isAssigned(actor, task)) throw forbidden();
 }
 
-function assertCanUpdateTaskStatus(actor, task, status) {
+/** Role-level gate; assignment and current-status checks still require locked database facts. */
+function assertCanRequestTaskStatusChange(actor) {
   requireActor(actor);
+  if (actor.role === 'hr') throw forbidden();
+}
+
+function assertCanUpdateTaskStatus(actor, task, status) {
+  assertCanRequestTaskStatusChange(actor);
   requireTask(task);
   if (!STATUSES.has(status)) {
     throw new AppError(ERROR_CODES.VALIDATION_ERROR, 'Please check the task details.', { status: 'Choose a valid task status.' });
@@ -64,4 +70,4 @@ function getTaskReadScope(actor) {
   return { assigneeUserId: actor.role === 'employee' ? actor.id.toLowerCase() : null };
 }
 
-module.exports = { assertCanManageTasks, assertCanReadTask, assertCanUpdateTaskStatus, getTaskReadScope };
+module.exports = { assertCanManageTasks, assertCanReadTask, assertCanRequestTaskStatusChange, assertCanUpdateTaskStatus, getTaskReadScope };

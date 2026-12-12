@@ -1,7 +1,7 @@
 const { AppError, ERROR_CODES } = require('../lib/app-error');
 const { toPublicUser } = require('../auth/public-user');
-const { validateTaskInput, validateTaskListInput, validateTaskId } = require('./validation');
-const { assertCanManageTasks, assertCanReadTask, getTaskReadScope } = require('./permissions');
+const { validateTaskInput, validateTaskListInput, validateTaskId, validateTaskStatusInput } = require('./validation');
+const { assertCanManageTasks, assertCanReadTask, assertCanRequestTaskStatusChange, assertCanUpdateTaskStatus, getTaskReadScope } = require('./permissions');
 const { toPublicTask } = require('./public-task');
 
 const ASSIGNEE_ROLES = new Set(['Admin', 'Manager', 'HR', 'Employee']);
@@ -127,7 +127,47 @@ function createTaskService({ sessions, tasks, now = Date.now } = {}) {
     }
   }
 
-  return { createTask, listTasks, getTask };
+  async function updateTaskStatus(accessToken, taskId, input) {
+    try {
+      const verified = await sessions.verifySession(accessToken);
+      assertCanRequestTaskStatusChange(verified?.user);
+      const id = validateTaskId(taskId);
+      const { status } = validateTaskStatusInput(input);
+      return await tasks.withTransaction(async store => {
+        const actor = await lockCurrentActor(store, verified.user);
+        assertCanRequestTaskStatusChange(actor);
+        const scope = getTaskReadScope(actor);
+        const task = await store.lockVisibleTask({ taskId: id, scope });
+        if (!task) throw new AppError(ERROR_CODES.NOT_FOUND, 'Task not found.');
+
+        // Lock the parent first, then existing assignments and their employee
+        // records. All assignment changes must follow this same parent-first order.
+        const assignments = await store.lockTaskAssignments(id);
+        const facts = { ...task, assigneeIds: assignments.map(assignment => assignment.userId) };
+        try { assertCanReadTask(actor, facts); }
+        catch (error) {
+          if (error instanceof AppError && error.code === ERROR_CODES.FORBIDDEN) {
+            throw new AppError(ERROR_CODES.NOT_FOUND, 'Task not found.');
+          }
+          throw error;
+        }
+        assertCanUpdateTaskStatus(actor, facts, status);
+        if (task.status !== status) {
+          await store.updateTaskStatus({ taskId: id, status, previousStatus: task.status });
+        }
+        const record = await store.findVisibleTask({ taskId: id, scope });
+        if (record?.id !== id || record.status !== status) {
+          throw new Error('The updated task could not be loaded consistently.');
+        }
+        return { task: visibleTask(actor, record) };
+      });
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw unavailable(error);
+    }
+  }
+
+  return { createTask, listTasks, getTask, updateTaskStatus };
 }
 
 module.exports = { createTaskService };
