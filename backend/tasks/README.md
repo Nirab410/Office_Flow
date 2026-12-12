@@ -1,8 +1,8 @@
-# Task backend: validation, permissions and creation
+# Task backend: validation, permissions, creation and reading
 
-The backend implements task input validation, internal permission checks and a
-service that creates a task with its initial assignment in one transaction.
-Task listing, editing, status changes and deletion are later checkpoints. The API
+The backend implements task input validation, internal permission checks, task
+creation with an initial assignment, filtered/paginated listing and individual
+lookup. Editing, status changes and deletion are later checkpoints. The API
 teammate owns HTTP routes and cookies; the frontend still uses demo data.
 
 ## API teammate: create and assign a task
@@ -78,6 +78,71 @@ kept in the error's non-enumerable cause.
 If the connection fails during COMMIT, the server may not know whether the
 transaction committed. Do not automatically retry creation; request idempotency
 keys are not implemented in this checkpoint.
+
+## API teammate: list and inspect tasks
+
+Use the same task service with the raw access token from the cookie handler:
+
+```js
+const result = await taskService.listTasks(accessTokenFromCookie, requestQuery);
+// Return HTTP 200 with result.
+
+const detail = await taskService.getTask(accessTokenFromCookie, taskIdFromRoute);
+// Return HTTP 200 with detail ({ task }).
+```
+
+Both operations verify the supplied token and recheck the current profile/role
+under the transaction's shared locks. The verified user determines the SQL
+visibility scope. Admins, managers and HR can read workspace tasks; employees
+can read tasks assigned to their own user UUID, including shared tasks. A stale
+manager role cannot expose workspace tasks after a downgrade in the database.
+
+List input is an allowlist of optional filters:
+
+| Field | Accepted input | Default |
+| --- | --- | --- |
+| `search` | Literal case-insensitive text, at most 200 Unicode characters | Empty |
+| `status` | A database status or its screen label | All |
+| `priority` | A database priority or its screen label | All |
+| `assigneeId` | A user UUID | All within the user's visibility |
+| `limit` | Integer or canonical decimal string from 1 to 100 | 20 |
+| `beforeId` | A positive task ID or canonical decimal route string | First page |
+
+Empty strings and `All` remove status, priority and assignee filters. Omit
+`beforeId` for the first page; null is not a valid cursor. Identity, role, scope,
+creator and other query fields are ignored. Map the demo screen's `assignee`
+filter to `assigneeId` when connecting it.
+
+Search matches task title/description or assignee names. `%`, `_`, quotes and
+backslashes are literal text, not SQL wildcards. Every filter is a bound parameter.
+An assignee filter is ANDed with employee ownership: filtering another employee
+can find shared tasks, but never grants access to that employee's private tasks.
+
+The result has this shape:
+
+```js
+{
+  tasks: [/* same public task shape as creation */],
+  pagination: { limit: 20, hasMore: true, nextBeforeId: 42 },
+}
+```
+
+Tasks are ordered by descending numeric task ID. When `hasMore` is true, pass
+`nextBeforeId` as the next request's `beforeId`, keeping the same filters. When
+there is no further page, `nextBeforeId` is null. Reset the cursor when filters
+change or when refreshing to see newly created tasks.
+
+Visibility and filters are applied in SQL before ordering/limiting. The query
+loads one extra visible task to determine `hasMore`; no global task count is
+returned. Tasks appear once even with multiple assignees, and all assignee names
+are loaded in the same task query. Dates and the public response allowlist match
+creation. Private account/employee fields and tokens are excluded.
+
+`getTask` uses the same SQL visibility restriction. Missing tasks and tasks
+outside an employee's scope both produce `NOT_FOUND` (404). Invalid IDs/filters
+produce `VALIDATION_ERROR` (400); account/auth failures retain their safe codes;
+dependency errors produce `SERVICE_UNAVAILABLE` (503). The service additionally
+checks assignment access before returning task data, including the extra page row.
 
 ## Input rules
 
@@ -167,17 +232,21 @@ Table definitions and constraints were inspected read-only on 2026-12-12:
 
 ## Verification
 
-Run `npm --prefix backend test` from the repository root. Automated creation tests
+Run `npm --prefix backend test` from the repository root. Automated task tests
 combine the real repository/service code with simulated Auth and PostgreSQL
 dependencies. They cover permissions, stale role/activation changes, onboarding,
-parameter binding, transaction rollback, broken connection cleanup and uncertain
-commit responses. They do not create live accounts, tasks or assignments.
+parameter binding, transaction rollback, broken connection cleanup, uncertain
+commit responses, scoped reads, literal search and cursor pagination. They do not
+access live accounts, tasks or assignments.
 
-The four repository SQL statements were also validated against the configured
+The six repository SQL statements were also validated against the configured
 database using `EXPLAIN` without `ANALYZE` on 2026-12-12. This checks SQL planning
 against the real schema; it does not execute the inserts or establish a live
-creation test. A live test still needs dedicated manager and onboarded assignee
-accounts. No schema, constraint or Supabase Auth changes were made by this work.
+creation/read test. List and lookup queries were checked with four combinations
+of scope/filter parameters, including workspace reads and restricted employee
+reads. Live tests still need dedicated manager and onboarded assignee accounts.
+No schema, constraint or Supabase Auth changes were made by this work.
 
 References: [node-postgres transactions](https://node-postgres.com/features/transactions),
-[PostgreSQL row locks](https://www.postgresql.org/docs/current/explicit-locking.html#LOCKING-ROWS).
+[PostgreSQL row locks](https://www.postgresql.org/docs/current/explicit-locking.html#LOCKING-ROWS),
+[ordered pagination](https://www.postgresql.org/docs/current/queries-limit.html).

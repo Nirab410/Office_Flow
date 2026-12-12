@@ -92,4 +92,40 @@ function validateTaskId(value) {
   return id;
 }
 
-module.exports = { validateTaskInput, validateTaskStatusInput, validateTaskId };
+function validateTaskListInput(input = {}) {
+  requireObject(input);
+  const fieldErrors = {};
+  const search = typeof input.search === 'string' ? input.search.trim() : '';
+  if (input.search !== undefined && (typeof input.search !== 'string' || search.length > 400
+    || !search.isWellFormed() || TITLE_CONTROLS.test(search) || Array.from(search).length > 200)) {
+    fieldErrors.search = 'Enter search text of at most 200 characters.';
+  }
+  const all = value => value === undefined || value === '' || value === 'All';
+  const status = all(input.status) ? null : STATUSES.get(input.status);
+  const priority = all(input.priority) ? null : PRIORITIES.get(input.priority);
+  if (status === undefined) fieldErrors.status = 'Choose a valid status filter.';
+  if (priority === undefined) fieldErrors.priority = 'Choose a valid priority filter.';
+  const assigneeId = all(input.assigneeId) ? null
+    : typeof input.assigneeId === 'string' ? input.assigneeId.toLowerCase() : '';
+  if (assigneeId !== null && (assigneeId.length !== 36 || !UUID_PATTERN.test(assigneeId))) {
+    fieldErrors.assigneeId = 'Choose a valid team member filter.';
+  }
+  let beforeId = null;
+  if (input.beforeId !== undefined) {
+    try { beforeId = validateTaskId(input.beforeId); }
+    catch (error) {
+      if (!(error instanceof AppError)) throw error;
+      fieldErrors.beforeId = 'Enter a valid task ID for the next page.';
+    }
+  }
+  const rawLimit = input.limit === undefined ? 20 : input.limit;
+  const limit = typeof rawLimit === 'string' && rawLimit.length <= 3 ? Number(rawLimit) : rawLimit;
+  if (!Number.isInteger(limit) || limit < 1 || limit > 100
+    || (typeof rawLimit === 'string' && String(limit) !== rawLimit)) {
+    fieldErrors.limit = 'Choose a page size from 1 to 100.';
+  }
+  failIfInvalid(fieldErrors);
+  return { search, status, priority, assigneeId, beforeId, limit };
+}
+
+module.exports = { validateTaskInput, validateTaskStatusInput, validateTaskId, validateTaskListInput };
