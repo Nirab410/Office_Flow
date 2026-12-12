@@ -19,11 +19,12 @@ Request lists/lookups enforce current visibility, and yearly balance summaries
 always belong to the signed-in user. HTTP/frontend integration and live workflow
 verification remain pending.
 
-Meeting-room validation, permissions and transactional booking creation are
+Meeting-room validation, booking creation, shared reservation reads and cancellation are
 documented in [`rooms/README.md`](rooms/README.md). Creation locks the room,
 rechecks availability/overlap and saves the verified organizer's scheduled
-reservation. Reservation reads/cancellation and room management are next;
-HTTP/frontend integration and live workflow verification remain pending.
+reservation. Cancellation uses the same room mutex and retains booking history.
+Room catalog queries/management are next; HTTP/frontend integration and live
+workflow verification remain pending.
 
 ## Current implementation: registration, login and session services
 

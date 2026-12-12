@@ -49,7 +49,7 @@ function assertCanCancelBooking(actor, booking) {
   if (!ownsBooking && !['admin', 'manager'].includes(actor.role)) throw forbidden();
 }
 
-/** Room existence/availability must be loaded and locked by the future transaction service. */
+/** Room existence/availability must be loaded and locked by the transaction service. */
 function assertRoomBookable(room) {
   if (!room || typeof room !== 'object' || Array.isArray(room)) {
     throw new AppError(ERROR_CODES.NOT_FOUND, 'Meeting room not found.');

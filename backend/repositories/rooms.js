@@ -1,3 +1,12 @@
+const BOOKING_FIELDS = `booking.id, booking.room_id AS "roomId", room.room_name AS "roomName",
+  booking.organizer_id AS "bookedById", organizer.full_name AS "bookedBy",
+  to_char(booking.meeting_date, 'YYYY-MM-DD') AS date,
+  booking.start_time::text AS "startTime", booking.end_time::text AS "endTime",
+  booking.title AS purpose, booking.status, booking.created_at AS "createdAt"`;
+const BOOKING_JOINS = `FROM public.meetings AS booking
+  LEFT JOIN public.meeting_rooms AS room ON room.id = booking.room_id
+  LEFT JOIN public.app_users AS organizer ON organizer.id = booking.organizer_id`;
+
 /** Booking writes serialize on their room before reading conflicts or changing reservations. */
 function createRoomRepository({ db } = {}) {
   if (!db || typeof db.connect !== 'function') throw new TypeError('A PostgreSQL connection pool is required.');
@@ -31,6 +40,51 @@ function createRoomRepository({ db } = {}) {
             FROM public.meeting_rooms WHERE id = $1 FOR UPDATE
           `, [roomId]);
           return result.rows[0] ?? null;
+        },
+
+        async listBookings({ filters, at }) {
+          const result = await client.query(`
+            SELECT ${BOOKING_FIELDS} ${BOOKING_JOINS}
+            WHERE (($3::text IS NULL AND booking.status IS DISTINCT FROM 'cancelled') OR booking.status = $3)
+              AND ($4::integer IS NULL OR booking.room_id = $4)
+              AND ($2::text IS NULL
+                OR ($2 = 'upcoming' AND booking.meeting_date + booking.end_time >= ($1::timestamptz AT TIME ZONE 'Asia/Dhaka'))
+                OR ($2 = 'past' AND booking.meeting_date + booking.end_time < ($1::timestamptz AT TIME ZONE 'Asia/Dhaka')))
+              AND ($7::integer IS NULL OR (booking.meeting_date, booking.start_time, booking.id) > ($5::date, $6::time, $7))
+            ORDER BY booking.meeting_date, booking.start_time, booking.id
+            LIMIT $8::integer
+          `, [at, filters.period, filters.status, filters.roomId, filters.cursor?.date ?? null,
+            filters.cursor?.startTime ?? null, filters.cursor?.id ?? null, filters.limit + 1]);
+          return result.rows;
+        },
+
+        async findBooking(bookingId) {
+          const result = await client.query(`SELECT ${BOOKING_FIELDS} ${BOOKING_JOINS} WHERE booking.id = $1`, [bookingId]);
+          return result.rows[0] ?? null;
+        },
+
+        async findBookingRoom(bookingId) {
+          const result = await client.query('SELECT id, room_id AS "roomId" FROM public.meetings WHERE id = $1', [bookingId]);
+          return result.rows[0] ?? null;
+        },
+
+        async lockBooking(bookingId) {
+          const result = await client.query(`
+            SELECT id, room_id AS "roomId", organizer_id AS "bookedById",
+                   to_char(meeting_date, 'YYYY-MM-DD') AS date, start_time::text AS "startTime",
+                   end_time::text AS "endTime", title AS purpose, status, created_at AS "createdAt"
+            FROM public.meetings WHERE id = $1 FOR UPDATE
+          `, [bookingId]);
+          return result.rows[0] ?? null;
+        },
+
+        async cancelBooking({ bookingId, roomId, previousStatus }) {
+          const result = await client.query(`
+            UPDATE public.meetings SET status = 'cancelled', updated_at = CURRENT_TIMESTAMP
+            WHERE id = $1 AND room_id IS NOT DISTINCT FROM $2::integer AND status IS NOT DISTINCT FROM $3::text
+            RETURNING id
+          `, [bookingId, roomId, previousStatus]);
+          if (result.rowCount !== 1 || result.rows[0]?.id !== bookingId) throw new Error('The locked booking was not cancelled.');
         },
 
         async hasOverlappingBooking({ roomId, date, startTime, endTime }) {
