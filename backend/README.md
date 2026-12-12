@@ -19,6 +19,14 @@ Request lists/lookups enforce current visibility, and yearly balance summaries
 always belong to the signed-in user. HTTP/frontend integration and live workflow
 verification remain pending.
 
+Meeting-room booking, reservation reads/cancellation and room-management services are
+documented in [`rooms/README.md`](rooms/README.md). Creation locks the room,
+rechecks availability/overlap and saves the verified organizer's scheduled
+reservation. Cancellation uses the same room mutex and retains booking history.
+Room lists/lookups serve the cards; managers/admins can create/edit rooms with
+case-insensitive name checks and maintenance coordination. Core room services
+are implemented; HTTP/frontend integration and live workflow verification remain pending.
+
 ## Current implementation: registration, login and session services
 
 The registration service calls Supabase Auth and provisions an Employee profile
