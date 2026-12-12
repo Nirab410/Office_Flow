@@ -231,7 +231,31 @@ function createTaskService({ sessions, tasks, now = Date.now } = {}) {
     }
   }
 
-  return { createTask, listTasks, getTask, updateTaskStatus, updateTask };
+  async function deleteTask(accessToken, taskId) {
+    try {
+      const verified = await sessions.verifySession(accessToken);
+      assertCanManageTasks(verified?.user);
+      const id = validateTaskId(taskId);
+      return await tasks.withTransaction(async store => {
+        const actor = await lockCurrentActor(store, verified.user);
+        assertCanManageTasks(actor);
+        const scope = getTaskReadScope(actor);
+        const task = await store.lockVisibleTask({ taskId: id, scope });
+        if (!task) throw new AppError(ERROR_CODES.NOT_FOUND, 'Task not found.');
+        await store.lockTaskAssignments(id);
+        await store.deleteTask(id);
+        if (await store.findVisibleTask({ taskId: id, scope })) {
+          throw new Error('The deleted task is still visible in the transaction.');
+        }
+        return { message: 'Task deleted.', taskId: id };
+      });
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw unavailable(error);
+    }
+  }
+
+  return { createTask, listTasks, getTask, updateTaskStatus, updateTask, deleteTask };
 }
 
 module.exports = { createTaskService };
