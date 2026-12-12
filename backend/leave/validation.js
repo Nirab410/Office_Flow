@@ -31,7 +31,7 @@ function validateLeaveApplicationInput(input, { now = Date.now() } = {}) {
   requireObject(input);
   const today = officeToday(now);
   const fieldErrors = {};
-  // Existence and allowance are resolved from leave_types by the future service.
+  // Existence and allowance are resolved from leave_types by the submission service.
   const type = readText(input.type, 'type', 80, LABEL_CONTROLS, fieldErrors);
   const reason = readText(input.reason, 'reason', 5000, REASON_CONTROLS, fieldErrors);
   const { startDate, endDate } = input;

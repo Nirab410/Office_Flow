@@ -11,9 +11,10 @@ pagination. Editing supports atomic reassignment while preserving co-assignees.
 Core task service methods are implemented; HTTP/frontend integration and live
 workflow verification remain pending.
 
-The first leave checkpoint provides input validation, permissions and calendar
-calculations in [`leave/README.md`](leave/README.md). Leave persistence, balances
-and approval transactions are the next backend steps.
+Leave validation, permissions, calendar calculations and transactional submission
+are documented in [`leave/README.md`](leave/README.md). Submission checks active
+onboarding, overlaps and yearly allowances before saving a pending request.
+Approval/rejection and public request/balance queries are the next backend steps.
 
 ## Current implementation: registration, login and session services
 
