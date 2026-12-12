@@ -2,8 +2,9 @@
 
 The backend implements task input validation, internal permission checks, task
 creation with an initial assignment, filtered/paginated listing, individual
-lookup, status updates and editing with reassignment. Deletion is the next checkpoint. The API
-teammate owns HTTP routes and cookies; the frontend still uses demo data.
+lookup, status updates, editing with reassignment and deletion with related rows.
+The API teammate owns HTTP routes and cookies; the frontend still uses demo data.
+Core service methods are implemented; live workflow testing remains pending.
 
 ## API teammate: create and assign a task
 
@@ -248,6 +249,33 @@ Missing tasks produce `NOT_FOUND` (404); invalid fields/assignees produce
 reloads produce safe `SERVICE_UNAVAILABLE` (503) errors. The earlier COMMIT
 uncertainty note applies to editing too.
 
+## API teammate: delete a task
+
+```js
+const result = await taskService.deleteTask(accessTokenFromCookie, taskIdFromRoute);
+// Return HTTP 200 with { message: 'Task deleted.', taskId: 41 }.
+```
+
+Only a verified, active manager/admin can delete. The service checks the role
+before obtaining a connection, then rechecks the database profile/role inside
+the transaction. The task ID is validated and bound as a SQL parameter. A request
+body cannot supply a different actor or override permissions.
+
+Deletion takes the same parent-task lock followed by assignment/employee locks
+used by other task mutations. It deletes only the locked task ID, then verifies
+that the task is no longer visible before COMMIT. Existing `ON DELETE CASCADE`
+foreign keys remove that task's assignments and comments in the same database
+transaction. This is permanent deletion, matching the demo's delete action.
+The API/frontend teammate should keep the existing delete-confirmation flow.
+
+Success is returned only after COMMIT. Missing/already-deleted tasks return
+`NOT_FOUND` (404); invalid IDs return `VALIDATION_ERROR` (400); unsupported roles,
+disabled accounts or a role downgrade return `FORBIDDEN` (403). Unexpected database
+failures, zero-row deletion and inconsistent reloads produce a safe
+`SERVICE_UNAVAILABLE` (503) and roll back the transaction. A concurrent request
+waiting for a deleted task receives not found after it acquires the lock.
+The earlier note about an uncertain COMMIT response also applies to deletion.
+
 ## Input rules
 
 `validateTaskInput(input, { now, existingDueDate })` validates the full create/edit
@@ -333,6 +361,8 @@ Table definitions and constraints were inspected read-only on 2026-12-12:
 - `task_assignments` links `tasks.id` to `employees.id` and records the assigning
   user's UUID. Its unique key is `(task_id, employee_id)`, permitting multiple
   employees per task.
+- The inspected foreign keys from `task_assignments.task_id` and
+  `task_comments.task_id` to `tasks.id` both use `ON DELETE CASCADE`.
 - Resolve the submitted assignee UUID through `employees.user_id`. Signup alone
   does not create employee onboarding records. Users of any supported role can
   be assigned work if they have the required active records.
@@ -347,22 +377,27 @@ combine the real repository/service code with simulated Auth and PostgreSQL
 dependencies. They cover permissions, stale role/activation changes, onboarding,
 parameter binding, transaction rollback, broken connection cleanup, uncertain
 commit responses, scoped reads, literal search, cursor pagination, status changes
-and simulated concurrent cancellation/update and reassignment/update races. Edit
+and simulated concurrent cancellation/update, reassignment/update and deletion/update races. Edit
 tests cover overdue dates, shared assignments, audit preservation, stale replacement
-conflicts and atomic rollback. They do not access live accounts, tasks or assignments.
+conflicts and atomic rollback. Deletion tests model cascading assignment/comment
+removal and rollback, preserving unrelated tasks and their related records.
+They do not access live accounts, tasks, assignments or comments.
 
-The eleven repository SQL statements were also validated against the configured
+The twelve repository SQL statements were also validated against the configured
 database using `EXPLAIN` without `ANALYZE` on 2026-12-12. This checks SQL planning
 against the real schema; it does not execute the inserts or establish a live
-creation/read/status/edit test. List and lookup queries were checked with four combinations
+creation/read/status/edit/delete test. List and lookup queries were checked with four combinations
 of scope/filter parameters, including workspace reads and restricted employee
 reads. The three status statements were checked with five scope/status combinations,
 including a null previous status. Editing and the updated task-date lock query were
-checked with four parameter combinations. Live tests still need dedicated manager and
-onboarded assignee accounts.
+checked with four parameter combinations. The task deletion query was also planned
+without execution. Cascade definitions were inspected in the real schema; actual
+deletion/cascade behavior remains a live integration test. Live tests need
+dedicated manager and onboarded assignee accounts and disposable task data.
 No schema, constraint or Supabase Auth changes were made by this work.
 
 References: [node-postgres transactions](https://node-postgres.com/features/transactions),
 [PostgreSQL row locks](https://www.postgresql.org/docs/current/explicit-locking.html#LOCKING-ROWS),
 [transaction isolation](https://www.postgresql.org/docs/current/transaction-iso.html),
+[foreign-key actions](https://www.postgresql.org/docs/current/ddl-constraints.html#DDL-CONSTRAINTS-FK),
 [ordered pagination](https://www.postgresql.org/docs/current/queries-limit.html).

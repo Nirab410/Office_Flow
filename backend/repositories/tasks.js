@@ -147,6 +147,18 @@ function createTaskRepository({ db } = {}) {
           }
         },
 
+        async deleteTask(taskId) {
+          // Existing foreign keys cascade to this task's assignments/comments.
+          const result = await client.query(`
+            DELETE FROM public.tasks
+            WHERE id = $1
+            RETURNING id
+          `, [taskId]);
+          if (result.rowCount !== 1 || result.rows[0]?.id !== taskId) {
+            throw new Error('The locked task was not deleted.');
+          }
+        },
+
         async lockAssignee(userId) {
           const result = await client.query(`
             SELECT employee.id AS "employeeId", profile.id, profile.full_name AS name,
