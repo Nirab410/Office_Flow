@@ -1,9 +1,11 @@
 const { AppError, ERROR_CODES } = require('../lib/app-error');
 const { toPublicUser } = require('../auth/public-user');
-const { validateLeaveApplicationInput, validateLeaveReviewInput, validateLeaveRequestId } = require('./validation');
-const { assertCanApplyForLeave, assertCanReviewLeaves, assertCanReviewLeave } = require('./permissions');
+const { validateLeaveApplicationInput, validateLeaveReviewInput, validateLeaveRequestId,
+  validateLeaveListInput, validateLeaveBalanceInput } = require('./validation');
+const { assertCanApplyForLeave, assertCanReadLeave, assertCanReviewLeaves, assertCanReviewLeave, getLeaveReadScope } = require('./permissions');
 const { splitDaysByYear } = require('./calendar');
 const { toPublicLeave } = require('./public-leave');
+const { toPublicBalances } = require('./public-balances');
 
 function unavailable(cause) {
   return new AppError(ERROR_CODES.SERVICE_UNAVAILABLE,
@@ -147,7 +149,84 @@ function createLeaveService({ sessions, leaves, now = Date.now } = {}) {
     }
   }
 
-  return { submitLeave, reviewLeave };
+  async function lockCurrentActor(store, user) {
+    return toPublicUser(await store.lockUserProfile(user.id), { id: user.id, email: user.email });
+  }
+
+  function visibleLeave(actor, record) {
+    assertCanReadLeave(actor, record);
+    return toPublicLeave(record);
+  }
+
+  async function listLeaves(accessToken, input = {}) {
+    try {
+      const verified = await sessions.verifySession(accessToken);
+      getLeaveReadScope(verified?.user);
+      const filters = validateLeaveListInput(input);
+      return await leaves.withTransaction(async store => {
+        const actor = await lockCurrentActor(store, verified.user);
+        const records = await store.listVisibleLeaves({ scope: getLeaveReadScope(actor), filters });
+        if (!Array.isArray(records) || records.length > filters.limit + 1) throw new Error('Invalid leave request page.');
+        // The extra row must also be authorized: pagination cannot reveal another employee's request.
+        const visible = records.map(record => visibleLeave(actor, record));
+        if (visible.some((record, index) => (index > 0 && record.id >= visible[index - 1].id)
+          || (filters.beforeId !== null && record.id >= filters.beforeId))) throw new Error('Invalid leave request order.');
+        const page = visible.slice(0, filters.limit);
+        const hasMore = visible.length > filters.limit;
+        return { leaves: page, pagination: { limit: filters.limit, hasMore,
+          nextBeforeId: hasMore ? page[page.length - 1].id : null } };
+      });
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw unavailable(error);
+    }
+  }
+
+  async function getLeave(accessToken, leaveId) {
+    try {
+      const verified = await sessions.verifySession(accessToken);
+      getLeaveReadScope(verified?.user);
+      const requestId = validateLeaveRequestId(leaveId);
+      return await leaves.withTransaction(async store => {
+        const actor = await lockCurrentActor(store, verified.user);
+        const record = await store.findVisibleLeave({ requestId, scope: getLeaveReadScope(actor) });
+        if (!record) throw new AppError(ERROR_CODES.NOT_FOUND, 'Leave request not found.');
+        try {
+          const leave = visibleLeave(actor, record);
+          if (leave.id !== requestId) throw new Error('Invalid leave request lookup.');
+          return { leave };
+        } catch (error) {
+          if (error instanceof AppError && error.code === ERROR_CODES.FORBIDDEN) {
+            throw new AppError(ERROR_CODES.NOT_FOUND, 'Leave request not found.');
+          }
+          throw error;
+        }
+      });
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw unavailable(error);
+    }
+  }
+
+  async function getMyLeaveBalances(accessToken, input = {}) {
+    try {
+      const verified = await sessions.verifySession(accessToken);
+      getLeaveReadScope(verified?.user);
+      const { year } = validateLeaveBalanceInput(input, { now: now() });
+      return await leaves.withTransaction(async store => {
+        const actor = await lockCurrentActor(store, verified.user);
+        getLeaveReadScope(actor);
+        const record = await store.findOwnBalances({ userId: actor.id, year });
+        if (!record) throw new AppError(ERROR_CODES.FORBIDDEN, 'An employee record is required to view leave balances.');
+        return toPublicBalances(record, { userId: actor.id, year });
+      });
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw unavailable(error);
+    }
+  }
+
+  return { submitLeave, reviewLeave, listLeaves, getLeave, getMyLeaveBalances };
 }
 
 module.exports = { createLeaveService };

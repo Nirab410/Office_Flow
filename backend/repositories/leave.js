@@ -1,3 +1,12 @@
+const LEAVE_FIELDS = `request.id, employee.user_id AS "employeeUserId", profile.full_name AS "employeeName",
+  type.leave_name AS type, to_char(request.start_date, 'YYYY-MM-DD') AS "startDate",
+  to_char(request.end_date, 'YYYY-MM-DD') AS "endDate", request.reason, request.status,
+  request.reviewed_by AS "reviewedBy", request.reviewed_at AS "reviewedAt"`;
+const LEAVE_JOINS = `FROM public.leave_requests AS request
+  JOIN public.employees AS employee ON employee.id = request.employee_id
+  JOIN public.app_users AS profile ON profile.id = employee.user_id
+  JOIN public.leave_types AS type ON type.id = request.leave_type_id`;
+
 /** All leave writes must serialize on the employee row before checking overlap/usage. */
 function createLeaveRepository({ db } = {}) {
   if (!db || typeof db.connect !== 'function') throw new TypeError('A PostgreSQL connection pool is required.');
@@ -32,6 +41,65 @@ function createLeaveRepository({ db } = {}) {
             WHERE user_id = $1
             FOR UPDATE
           `, [userId]);
+          return result.rows[0] ?? null;
+        },
+
+        async listVisibleLeaves({ scope, filters }) {
+          const result = await client.query(`
+            SELECT ${LEAVE_FIELDS}
+            ${LEAVE_JOINS}
+            WHERE ($1::uuid IS NULL OR employee.user_id = $1)
+              AND ($2::text IS NULL OR request.status = $2)
+              AND ($3::text IS NULL OR type.leave_name = $3)
+              AND ($4::uuid IS NULL OR employee.user_id = $4)
+              AND ($5::integer IS NULL OR request.id < $5)
+            ORDER BY request.id DESC
+            LIMIT $6::integer
+          `, [scope.employeeUserId, filters.status, filters.type, filters.employeeUserId, filters.beforeId, filters.limit + 1]);
+          return result.rows;
+        },
+
+        async findVisibleLeave({ requestId, scope }) {
+          const result = await client.query(`
+            SELECT ${LEAVE_FIELDS}
+            ${LEAVE_JOINS}
+            WHERE request.id = $1 AND ($2::uuid IS NULL OR employee.user_id = $2)
+          `, [requestId, scope.employeeUserId]);
+          return result.rows[0] ?? null;
+        },
+
+        async findOwnBalances({ userId, year }) {
+          const prefix = String(year).padStart(4, '0');
+          const result = await client.query(`
+            WITH target_employee AS (
+              SELECT id, user_id FROM public.employees WHERE user_id = $1
+            ), approved_usage AS (
+              SELECT request.leave_type_id, SUM(
+                LEAST(request.end_date, $4::date) - GREATEST(request.start_date, $3::date) + 1
+              ) AS used_days
+              FROM public.leave_requests AS request
+              JOIN target_employee AS employee ON employee.id = request.employee_id
+              WHERE request.status = 'approved'
+                AND request.start_date <= $4::date AND request.end_date >= $3::date
+              GROUP BY request.leave_type_id
+            )
+            SELECT employee.user_id AS "employeeUserId", COALESCE(jsonb_agg(jsonb_build_object(
+              'typeId', type.id, 'type', type.leave_name,
+              'quotaExempt', type.leave_name = 'Unpaid Leave',
+              'totalDays', CASE WHEN type.leave_name = 'Unpaid Leave' THEN NULL
+                ELSE COALESCE(balance.total_days, type.default_days)::text END,
+              'usedDays', COALESCE(usage.used_days, 0)::text,
+              'remainingDays', CASE WHEN type.leave_name = 'Unpaid Leave' THEN NULL
+                ELSE GREATEST(COALESCE(balance.total_days, type.default_days)
+                  - COALESCE(usage.used_days, 0), 0)::text END
+            ) ORDER BY type.id) FILTER (WHERE type.id IS NOT NULL), '[]'::jsonb) AS balances
+            FROM target_employee AS employee
+            LEFT JOIN public.leave_types AS type ON TRUE
+            LEFT JOIN public.leave_balances AS balance ON balance.employee_id = employee.id
+              AND balance.leave_type_id = type.id AND balance.year = $2
+            LEFT JOIN approved_usage AS usage ON usage.leave_type_id = type.id
+            GROUP BY employee.user_id
+          `, [userId, year, `${prefix}-01-01`, `${prefix}-12-31`]);
           return result.rows[0] ?? null;
         },
 

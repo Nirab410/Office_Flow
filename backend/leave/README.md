@@ -1,8 +1,9 @@
-# Leave backend: validation, submission and review
+# Leave backend: applications, review and balances
 
 The backend implements validation, internal permissions, calendar calculations
-and transactional submission/approval/rejection. Public request/balance queries
-and API routes are later checkpoints. The frontend still uses demo data.
+and transactional submission/approval/rejection, scoped request reads and yearly
+balance summaries. API routes and frontend integration remain pending. The
+frontend still uses demo data.
 
 ## API teammate: submit leave
 
@@ -50,8 +51,8 @@ The result is `{ leave }` with this public shape:
 The owner UUID/display name come from verified database identity. The numeric
 employee row ID remains internal. Map the demo's `employeeId` identity field to
 `employeeUserId` in the frontend adapter. Day counts come from stored dates.
-Only the owner receives the submission result; future read services must apply
-the permission scope below. Leave reasons may be private: do not log complete
+Only the owner receives the submission result; read services apply the permission
+scope below. Leave reasons may be private: do not log complete
 request bodies/results or raw database diagnostics.
 
 The transaction uses explicit READ COMMITTED isolation and one checked-out client.
@@ -144,7 +145,97 @@ only one successful decision. Non-overlapping pending approvals for the same
 employee serialize and recheck usage, preventing both from consuming the same
 remaining allowance. These guarantees require all leave writers to follow the
 employee-lock protocol. As with submission, a lost COMMIT response is uncertain;
-do not automatically retry, and refresh the request once the read API is wired.
+do not automatically retry, and refresh the request with `getLeave` once the API
+is wired.
+
+## API teammate: request history and balances
+
+Use the same `leaveService` instance. These methods return only after their
+transaction succeeds; the API can return HTTP 200 with the result:
+
+```js
+const page = await leaveService.listLeaves(accessTokenFromCookie, request.query);
+const result = await leaveService.getLeave(accessTokenFromCookie, request.params.leaveId);
+const summary = await leaveService.getMyLeaveBalances(accessTokenFromCookie, request.query);
+```
+
+Every method verifies the access token and rechecks the current database
+profile/role. Employees read only their own requests; managers, HR and admins can
+read workspace requests. Request owner identity comes from `employees.user_id`.
+The SQL applies visibility before filters/pagination. A foreign request and an
+absent request both produce `NOT_FOUND` (404) for employees. Request history does
+not require current active employment; the signed-in application account must
+still be active. Existing linked owners are required to display a request.
+
+`listLeaves` returns `{ leaves, pagination }`. Each leave uses the public shape
+shown above. Pagination is `{ limit, hasMore, nextBeforeId }`: rows are ordered by
+numeric request ID descending. Default limit is 20; the maximum is 100. If
+`hasMore` is true, pass `beforeId: nextBeforeId` to load the next page with the
+same filters. An extra visible row determines `hasMore`; hidden requests cannot
+affect pagination metadata. There is no unbounded list or total-count query.
+
+Optional list inputs are:
+
+- `status`: pending, approved, rejected or cancelled, accepting lowercase or
+  title case. Undefined, empty string or `All` means any status.
+- `type`: an exact database label, trimmed, at most 80 Unicode characters.
+  Undefined, empty string or `All` means any type. An unknown label returns an
+  empty list. This list filter does not change type configuration.
+- `employeeUserId`: a user UUID. It narrows the verified scope; an employee
+  cannot view another user's requests by setting this filter. Undefined, empty
+  string or `All` means no additional employee filter.
+- `limit`: an integer or canonical decimal string from 1 to 100.
+- `beforeId`: a positive request ID in the same format as a route ID.
+
+`getLeave` returns `{ leave }` for one visible request. Request DTOs exclude
+employee/type row IDs and private columns. Counts are always recomputed from
+stored dates. Database timestamps become ISO strings, and malformed stored
+records or inconsistent repository results fail with `SERVICE_UNAVAILABLE`.
+
+`getMyLeaveBalances` always returns the signed-in user's balances, including for
+reviewers. The current screen's balance cards show personal entitlements while
+its review table shows workspace requests. Incoming owner/role/scope/amount
+fields are ignored. A missing employee link produces `FORBIDDEN` (403); an
+existing inactive employment record may still view its history/balances when
+the application account remains active.
+
+The optional `year` accepts an integer or canonical decimal string from 1 to
+9999. With no year, it uses the current `Asia/Dhaka` calendar year. The result is:
+
+```js
+{
+  employeeUserId: 'verified-user-uuid',
+  year: 2026,
+  balances: [
+    { type: 'Annual Leave', quotaExempt: false, totalDays: 14, usedDays: 3, remainingDays: 11 },
+    // One entry for each configured database type, ordered by type ID.
+    { type: 'Unpaid Leave', quotaExempt: true, totalDays: null, usedDays: 2, remainingDays: null },
+  ],
+}
+```
+
+One SQL statement loads all types and balances using the caller's employee link.
+Existing employee/type/year `total_days` rows override `default_days`; missing
+rows use the type default without creating a balance row. Usage comes from all
+approved requests clipped to that calendar year, including weekends. Pending,
+rejected and cancelled requests do not count. Cached `leave_balances.used_days`
+and client-supplied day totals are not used. Display balance cards from this
+summary, never from the current request page, which may be filtered/paginated.
+
+PostgreSQL computes the amounts and remaining allowance with exact numeric
+arithmetic. Valid finite day amounts become JSON numbers, including fractions
+such as 1.5. Remaining days are clamped at zero for existing over-quota history;
+the full approved usage remains visible. Only `Unpaid Leave` uses null totals
+and remaining days to mean no quota. Other types with zero allowance return 0.
+An employee with no configured types receives an empty balances array.
+
+These read methods do not modify requests, balances or configuration and do not
+acquire the write workflow's employee/request locks. The current actor's
+profile/role remain protected with shared locks during the transaction. Read
+values reflect the database query snapshot; a later approval may change them.
+The frontend adapter must map lowercase statuses to its title-case labels and
+use `employeeUserId` instead of the demo's `employeeId`. The backend does not
+change the demo's in-memory state.
 
 ## Application and review input
 
@@ -203,6 +294,7 @@ request-supplied roles, owner or status.
 | --- | --- | --- |
 | Apply for own leave | Allowed | Allowed |
 | Read requests | Own only | Workspace |
+| Read balance summary | Own only | Own only |
 | Approve/reject another user's pending request | Denied | Allowed |
 | Approve/reject own request | Denied | Denied |
 
@@ -258,12 +350,15 @@ overrides, fractional allowance, year boundaries, privacy, rollback and concurre
 overlapping applications. Review tests cover current roles, self-review, stored
 identity/date protection, competing approvals, stale usage, exact fractional
 allowances, year splits, rejection, retries and rollback after partial writes.
-No live application records are read or changed by the automated tests.
+Read tests cover request visibility before pagination, scoped lookups, filters,
+role changes, malformed results, privacy, default/overridden balances, fractional
+amounts, year boundaries and approved-only usage. No live application records are
+read or changed by the automated tests.
 
-All twelve repository SQL statements passed `EXPLAIN` without `ANALYZE` against
+All fifteen repository SQL statements passed `EXPLAIN` without `ANALYZE` against
 the configured schema in a read-only transaction on 2026-12-13. This validates
 query planning without executing application reads/writes; it is not a live
-submission/review test. Live workflow testing still needs dedicated authenticated
+submission/review/read test. Live workflow testing still needs dedicated authenticated
 users, including active employee onboarding for submission and a separate
 reviewer. No schema changes were made.
 
@@ -271,4 +366,5 @@ References: [transaction modes](https://www.postgresql.org/docs/current/sql-begi
 [read-committed behavior](https://www.postgresql.org/docs/current/transaction-iso.html#XACT-READ-COMMITTED),
 [exact numeric types](https://www.postgresql.org/docs/current/datatype-numeric.html#DATATYPE-NUMERIC-DECIMAL),
 [row locks](https://www.postgresql.org/docs/current/explicit-locking.html#LOCKING-ROWS),
-[balance upserts](https://www.postgresql.org/docs/current/sql-insert.html#SQL-ON-CONFLICT).
+[balance upserts](https://www.postgresql.org/docs/current/sql-insert.html#SQL-ON-CONFLICT),
+[ordered JSON aggregation](https://www.postgresql.org/docs/current/functions-aggregate.html).
