@@ -44,7 +44,7 @@ function assertCanReviewLeaves(actor) {
   if (actor.role === 'employee') throw forbidden();
 }
 
-/** Ownership/status facts must be loaded and locked by the future database service. */
+/** Ownership/status facts must be loaded and locked by the database service. */
 function assertCanReviewLeave(actor, request) {
   assertCanReviewLeaves(actor);
   requireRequest(request);
