@@ -1,6 +1,7 @@
 const { validateLoginInput, validateProfileName } = require('./validation');
 const { AppError, ERROR_CODES } = require('../lib/app-error');
 const { toPublicUser } = require('./public-user');
+const { withPrivateSession } = require('./session-result');
 
 const UUID_PATTERN = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const INVALID_CREDENTIALS = 'Unable to sign in. Check your credentials and confirm your email if required.';
@@ -72,16 +73,14 @@ function createLoginService({ createAuthClient, profiles, now = Date.now } = {})
         await profiles.ensureEmployeeProfile({ userId: user.id, email, name: recoveryName(user) });
         profile = await profiles.findByUserId(user.id);
       }
-      const result = { user: toPublicUser(profile, { id: user.id, email }) };
       // The API can read result.session to set HttpOnly cookies. An accidental
       // JSON response or object spread includes only the public user view.
-      Object.defineProperty(result, 'session', { value: {
+      return withPrivateSession(toPublicUser(profile, { id: user.id, email }), {
         accessToken: session.access_token,
         refreshToken: session.refresh_token,
         expiresAt,
         tokenType: 'bearer',
-      } });
-      return result;
+      });
     } catch (error) {
       await discardSession(client);
       if (error instanceof AppError) throw error;

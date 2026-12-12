@@ -1,6 +1,7 @@
 const { AppError, ERROR_CODES } = require('../lib/app-error');
 const { readUnverifiedAccessClaims, unauthenticated } = require('./access-token');
 const { toPublicUser } = require('./public-user');
+const { withPrivateSession } = require('./session-result');
 
 const INVALID_AUTH_CODES = new Set(['bad_jwt', 'no_authorization', 'user_not_found', 'user_banned',
   'session_not_found', 'session_expired', 'refresh_token_not_found', 'refresh_token_already_used',
@@ -15,6 +16,10 @@ function providerError(error) {
   if (error.status === 429) return new AppError(ERROR_CODES.RATE_LIMITED, 'Too many authentication requests. Please try again later.');
   if (INVALID_AUTH_CODES.has(error.code)) return unauthenticated();
   return unavailable(error);
+}
+
+function validRefreshToken(token) {
+  return typeof token === 'string' && token.length > 0 && token.length <= 4096;
 }
 
 /** API code extracts cookies/headers; business logic accepts raw tokens, never caller-supplied user IDs or roles. */
@@ -45,13 +50,16 @@ function createSessionService({ createAuthClient, profiles, sessions, now = Date
     catch (error) { throw unavailable(error); }
   }
 
-  async function verifySession(accessToken) {
-    const identity = await verifiedIdentity(accessToken);
+  async function authorizedUser(identity) {
     if (!await active(identity)) throw unauthenticated();
     let profile;
     try { profile = await profiles.findByUserId(identity.user.id); }
     catch (error) { throw unavailable(error); }
-    return { user: toPublicUser(profile, identity.user) };
+    return toPublicUser(profile, identity.user);
+  }
+
+  async function verifySession(accessToken) {
+    return { user: await authorizedUser(await verifiedIdentity(accessToken)) };
   }
 
   async function refreshedIdentity(refreshToken) {
@@ -63,12 +71,40 @@ function createSessionService({ createAuthClient, profiles, sessions, now = Date
       if (error.code === ERROR_CODES.UNAUTHENTICATED) return null;
       throw error;
     }
-    const accessToken = response?.data?.session?.access_token;
+    const session = response?.data?.session;
+    const accessToken = session?.access_token;
     if (typeof accessToken !== 'string' || !accessToken) throw unavailable();
-    try { return await verifiedIdentity(accessToken); }
+    try { return { ...await verifiedIdentity(accessToken), refreshedSession: session }; }
     catch (error) {
       if (error instanceof AppError && error.code === ERROR_CODES.UNAUTHENTICATED) throw unavailable(error);
       throw error;
+    }
+  }
+
+  async function refreshSession(refreshToken) {
+    if (!validRefreshToken(refreshToken)) throw unauthenticated();
+    const identity = await refreshedIdentity(refreshToken);
+    if (!identity) throw unauthenticated();
+    try {
+      const session = identity.refreshedSession;
+      if (!validRefreshToken(session.refresh_token) || session.token_type !== 'bearer'
+        || session.user?.id !== identity.user.id) throw unavailable();
+      const user = await authorizedUser(identity);
+      // Database checks must not cause an already-expired token to be returned.
+      const { expiresAt } = readUnverifiedAccessClaims(identity.accessToken, now());
+      return withPrivateSession(user, {
+        accessToken: identity.accessToken,
+        refreshToken: session.refresh_token,
+        expiresAt,
+        tokenType: 'bearer',
+      });
+    } catch (error) {
+      // Rotation already succeeded. Discard this exact session if application
+      // access is denied; cleanup failure never exposes the new credentials.
+      try { await identity.client.auth.admin.signOut(identity.accessToken, 'local'); }
+      catch { /* Preserve the original safe error if cleanup is unavailable. */ }
+      if (error instanceof AppError) throw error;
+      throw unavailable(error);
     }
   }
 
@@ -84,7 +120,7 @@ function createSessionService({ createAuthClient, profiles, sessions, now = Date
     }
     // An expired access token can still have a valid refresh cookie. Refresh
     // only to obtain the credential needed for revocation, never to grant access.
-    if (!identity && typeof refreshToken === 'string' && refreshToken.length > 0 && refreshToken.length <= 4096) {
+    if (!identity && validRefreshToken(refreshToken)) {
       identity = await refreshedIdentity(refreshToken);
     }
     if (!identity || !await active(identity)) return { message: 'Signed out.' };
@@ -104,7 +140,7 @@ function createSessionService({ createAuthClient, profiles, sessions, now = Date
     return { message: 'Signed out.' };
   }
 
-  return { verifySession, logout };
+  return { verifySession, refreshSession, logout };
 }
 
 module.exports = { createSessionService };

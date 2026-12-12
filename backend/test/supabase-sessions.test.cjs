@@ -18,6 +18,7 @@ function token(overrides = {}) {
 function fixture({ authError, user = { id: ID, email: 'AYESHA@example.com', user_metadata: { role: 'admin' } },
   applicationProfile = { ...profile }, sessionActive = true, failDatabase, failProvider,
   logoutError, leaveSessionActive = false, concurrentLogout = false, refreshError, refreshResponse,
+  failRefresh, failProfile, failLogout,
   clock = () => NOW } = {}) {
   const calls = { getUser: [], active: [], profiles: [], logout: [], refresh: [], clients: 0 };
   let active = sessionActive;
@@ -33,10 +34,15 @@ function fixture({ authError, user = { id: ID, email: 'AYESHA@example.com', user
         },
         async refreshSession(details) {
           calls.refresh.push(details);
-          return refreshResponse || { data: { session: { access_token: token() } }, error: refreshError || null };
+          if (failRefresh) throw failRefresh;
+          return refreshResponse !== undefined ? refreshResponse : {
+            data: { session: { access_token: token(), refresh_token: 'renewed-refresh', token_type: 'bearer', user: { id: ID } } },
+            error: refreshError || null,
+          };
         },
         admin: { async signOut(accessToken, scope) {
           calls.logout.push({ accessToken, scope });
+          if (failLogout) throw failLogout;
           if ((!logoutError && !leaveSessionActive) || concurrentLogout) active = false;
           return { data: null, error: logoutError || null };
         } },
@@ -47,7 +53,11 @@ function fixture({ authError, user = { id: ID, email: 'AYESHA@example.com', user
       if (failDatabase) throw failDatabase;
       return active;
     } },
-    profiles: { async findByUserId(id) { calls.profiles.push(id); return applicationProfile; } },
+    profiles: { async findByUserId(id) {
+      calls.profiles.push(id);
+      if (failProfile) throw failProfile;
+      return applicationProfile;
+    } },
   });
   return { service, calls };
 }
@@ -213,4 +223,123 @@ test('session and user IDs are taken from the authenticated token, not supplied 
   const { service, calls } = fixture();
   await service.logout({ accessToken: token(), sessionId: OTHER_SID, userId: OTHER_ID });
   assert.equal(calls.active.every(check => check.sessionId === SID && check.userId === ID), true);
+});
+
+test('refresh returns the renewed token pair privately after authenticating it and checking application access', async () => {
+  const { service, calls } = fixture({ applicationProfile: { ...profile, role: 'Manager' } });
+  const result = await service.refreshSession('previous-refresh');
+  const publicResult = { user: { id: ID, name: 'Ayesha', email: 'ayesha@example.com', role: 'manager', active: true } };
+  assert.deepEqual(result, publicResult);
+  assert.deepEqual({ ...result }, publicResult);
+  assert.deepEqual(JSON.parse(JSON.stringify(result)), publicResult);
+  assert.deepEqual(result.session, {
+    accessToken: token(), refreshToken: 'renewed-refresh', expiresAt: NOW / 1000 + 3600, tokenType: 'bearer',
+  });
+  assert.equal(Object.getOwnPropertyDescriptor(result, 'session').enumerable, false);
+  assert.deepEqual(calls.refresh, [{ refresh_token: 'previous-refresh' }]);
+  assert.deepEqual(calls.getUser, [token()]);
+  assert.deepEqual(calls.active, [{ sessionId: SID, userId: ID }]);
+  assert.deepEqual(calls.profiles, [ID]);
+  assert.equal(calls.logout.length, 0);
+});
+
+test('missing, non-string and oversized refresh credentials fail before contacting Auth', async () => {
+  const { service, calls } = fixture();
+  for (const credential of [undefined, null, '', 123, {}, [], 'x'.repeat(4097)]) {
+    await assert.rejects(service.refreshSession(credential), hasCode(ERROR_CODES.UNAUTHENTICATED));
+  }
+  assert.equal(calls.clients, 0);
+});
+
+test('refresh provider failures are classified safely without attempting application access', async () => {
+  for (const [refreshError, expected] of [
+    [{ code: 'refresh_token_not_found' }, ERROR_CODES.UNAUTHENTICATED],
+    [{ code: 'refresh_token_already_used' }, ERROR_CODES.UNAUTHENTICATED],
+    [{ code: 'session_expired' }, ERROR_CODES.UNAUTHENTICATED],
+    [{ status: 429 }, ERROR_CODES.RATE_LIMITED],
+    [{ status: 500, message: 'private diagnostic' }, ERROR_CODES.SERVICE_UNAVAILABLE],
+  ]) {
+    const { service, calls } = fixture({ refreshError });
+    await assert.rejects(service.refreshSession('private-refresh'), error => hasCode(expected)(error)
+      && !JSON.stringify(error).includes('private diagnostic') && !JSON.stringify(error).includes('private-refresh'));
+    assert.equal(calls.getUser.length, 0);
+    assert.equal(calls.active.length, 0);
+  }
+});
+
+test('malformed renewed credentials never become a successful refresh result', async () => {
+  const session = { access_token: token(), refresh_token: 'renewed-refresh', token_type: 'bearer', user: { id: ID } };
+  for (const refreshResponse of [null, { data: null },
+    ...[
+      { ...session, access_token: 'invalid' }, { ...session, access_token: token({ exp: NOW / 1000 - 1 }) },
+      { ...session, refresh_token: '' }, { ...session, refresh_token: 123 },
+      { ...session, refresh_token: 'x'.repeat(4097) }, { ...session, token_type: 'other' },
+      { ...session, user: { id: OTHER_ID } },
+    ].map(session => ({ data: { session }, error: null })),
+  ]) {
+    const { service, calls } = fixture({ refreshResponse });
+    await assert.rejects(service.refreshSession('private-refresh'), hasCode(ERROR_CODES.SERVICE_UNAVAILABLE));
+    assert.equal(calls.active.length, 0);
+    assert.equal(calls.profiles.length, 0);
+  }
+});
+
+test('a renewed token rejected by Auth cannot reach application authorization', async () => {
+  for (const options of [{ authError: { code: 'bad_jwt' } }, { user: { id: OTHER_ID, email: 'other@example.com' } }]) {
+    const { service, calls } = fixture(options);
+    await assert.rejects(service.refreshSession('private-refresh'), hasCode(ERROR_CODES.SERVICE_UNAVAILABLE));
+    assert.equal(calls.active.length, 0);
+    assert.equal(calls.profiles.length, 0);
+  }
+});
+
+test('revoked database sessions cannot be renewed for application access', async () => {
+  const { service, calls } = fixture({ sessionActive: false });
+  await assert.rejects(service.refreshSession('private-refresh'), hasCode(ERROR_CODES.UNAUTHENTICATED));
+  assert.equal(calls.profiles.length, 0);
+  assert.deepEqual(calls.logout, [{ accessToken: token(), scope: 'local' }]);
+});
+
+test('refresh rechecks current roles and deactivation, and discards credentials for denied accounts', async () => {
+  const mutable = { ...profile };
+  const { service, calls } = fixture({ applicationProfile: mutable });
+  assert.equal((await service.refreshSession('first-refresh')).user.role, 'employee');
+  mutable.role = 'HR';
+  assert.equal((await service.refreshSession('renewed-refresh')).user.role, 'hr');
+  mutable.active = false;
+  await assert.rejects(service.refreshSession('renewed-refresh'), hasCode(ERROR_CODES.FORBIDDEN));
+  assert.deepEqual(calls.logout, [{ accessToken: token(), scope: 'local' }]);
+});
+
+test('missing and unsupported profiles are denied during refresh without provisioning a profile', async () => {
+  for (const applicationProfile of [null, { ...profile, role: 'Owner' }, { ...profile, id: OTHER_ID }]) {
+    const { service, calls } = fixture({ applicationProfile });
+    await assert.rejects(service.refreshSession('private-refresh'), hasCode(ERROR_CODES.FORBIDDEN));
+    assert.equal(calls.logout.length, 1);
+  }
+});
+
+test('refresh dependency outages fail closed and keep diagnostics and credentials private', async () => {
+  for (const failureOption of ['failRefresh', 'failProvider', 'failDatabase', 'failProfile']) {
+    const { service, calls } = fixture({ [failureOption]: new Error('private connection details') });
+    await assert.rejects(service.refreshSession('private-refresh'), error => hasCode(ERROR_CODES.SERVICE_UNAVAILABLE)(error)
+      && !JSON.stringify(error).includes('private connection details') && !JSON.stringify(error).includes('private-refresh'));
+    assert.equal(calls.logout.length, ['failDatabase', 'failProfile'].includes(failureOption) ? 1 : 0);
+  }
+});
+
+test('failed cleanup does not replace an application denial or expose renewed credentials', async () => {
+  for (const options of [{ logoutError: { status: 500 } }, { failLogout: new Error('private cleanup failure') }]) {
+    const { service } = fixture({ applicationProfile: { ...profile, active: false }, ...options });
+    await assert.rejects(service.refreshSession('private-refresh'), error => hasCode(ERROR_CODES.FORBIDDEN)(error)
+      && !JSON.stringify(error).includes('private cleanup failure') && !JSON.stringify(error).includes('renewed-refresh'));
+  }
+});
+
+test('a renewed token that expires during database checks is withheld and its session is discarded', async () => {
+  let reads = 0;
+  const { service, calls } = fixture({ clock: () => reads++ < 2 ? NOW : NOW + 3601000 });
+  await assert.rejects(service.refreshSession('private-refresh'), hasCode(ERROR_CODES.UNAUTHENTICATED));
+  assert.deepEqual(calls.profiles, [ID]);
+  assert.equal(calls.logout.length, 1);
 });

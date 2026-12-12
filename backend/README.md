@@ -9,9 +9,10 @@ Supabase Auth owns passwords, email confirmation and authentication sessions.
 The registration service calls Supabase Auth and provisions an Employee profile
 in the existing database. Login verifies credentials and application access, then
 supplies a private session to the API layer. Session verification checks Auth,
-database session state and current application access. Logout revokes the current
-session. Normal session refresh, HTTP endpoints and frontend integration remain
-later steps. The React login screen is still a demo.
+database session state and current application access. Session refresh renews the
+token pair after the same access checks. Logout revokes the current session.
+HTTP endpoints and frontend integration remain later steps. The React login screen
+is still a demo.
 
 The previous custom password-hashing implementation has been removed. Application
 code must not hash passwords before sending them to Supabase or insert credentials
@@ -212,8 +213,48 @@ Supabase directly need their own appropriate access policies.
 The repository reads only session existence, ownership and `not_after`, not
 refresh-token secrets or device details. Project inactivity/single-session policies
 continue to follow Supabase's refresh behavior; row presence alone is not a general
-substitute for all Auth policy checks. A normal session-refresh API will be added
-separately; the fallback here is solely for signing out.
+substitute for all Auth policy checks. The logout refresh fallback is solely for
+signing out; normal renewal uses the separate method below.
+
+## API teammate: renew sessions
+
+Use the same session service instance with the raw refresh token from the server's
+HttpOnly cookie. An expired access token is not needed for this operation:
+
+```js
+const result = await sessionService.refreshSession(refreshTokenFromCookie);
+// Replace BOTH cookies with result.session.accessToken and result.session.refreshToken.
+// Set the access cookie's expiry using result.session.expiresAt (Unix seconds).
+// Return only { user: result.user } as the HTTP response body.
+```
+
+The method exchanges the supplied refresh token through Supabase `refreshSession`,
+authenticates the renewed access token with `getUser`, checks the database session,
+then loads the current application profile. Roles and active status are checked
+again; refresh never creates missing profiles or trusts editable Auth metadata.
+The returned token pair must be consistent with the verified user. Access expiry
+comes from the authenticated JWT, and expiry is checked again after database work.
+
+The result has the same private `session` property as login. JSON serialization
+and object spreading include only `user`. Never log tokens, cookies or complete
+Auth responses. Supabase owns refresh-token rotation and reuse detection; always
+save the returned refresh token along with the new access token. Coordinate
+concurrent refresh attempts for the same browser session so parallel requests do
+not overwrite newer cookies with older values.
+
+Missing, invalid or expired refresh credentials produce `UNAUTHENTICATED` (401),
+disabled/unsupported application profiles produce `FORBIDDEN` (403), rate limits
+produce `RATE_LIMITED` (429), and malformed provider responses or dependency
+outages produce `SERVICE_UNAVAILABLE` (503). No tokens are returned on failure.
+If rotation succeeds but subsequent application checks fail, the service attempts
+to revoke that exact session with local scope. Cleanup is best effort and does
+not replace the original error. A denied refresh may therefore require sign-in
+again, including after a dependency outage following rotation.
+
+The API teammate owns the refresh endpoint, request/CSRF protection, cookie flags,
+cookie replacement and browser retry behavior. Do not require a still-valid access
+token before allowing the refresh handler to call this service. Clear both cookies
+on 401/403; surface transient 429/503 failures without granting application access.
 
 ## Database teammate: existing-schema behavior
 
@@ -264,16 +305,17 @@ cookie handling and generic HTTP 500 responses for unexpected failures.
 
 Automated tests use fake Auth/database dependencies and never register live
 accounts. Config tests also construct the pinned SDK client without contacting
-Auth. Login/logout/verification tests use simulated credentials, roles and sessions;
-an SDK transport test intercepts logout HTTP calls locally. No live accounts are
-signed in or out by the automated tests. Live signup, login, logout and profile
-persistence still need integration tests after
+Auth. Login/logout/verification/refresh tests use simulated credentials, roles and
+sessions; SDK transport tests intercept logout and refresh/user HTTP calls locally.
+The automated tests never sign in, refresh or sign out live accounts. Live signup,
+login, refresh, logout and profile persistence still need integration tests after
 configuration and agreement on a dedicated test account. Manual database checks
 remain `node backend/test-db.js` and `node backend/check-table.js`.
 
 References: [Supabase signup](https://supabase.com/docs/reference/javascript/auth-signup),
 [password sign-in](https://supabase.com/docs/reference/javascript/auth-signinwithpassword),
 [verified user](https://supabase.com/docs/reference/javascript/auth-getuser),
+[session refresh](https://supabase.com/docs/reference/javascript/auth-refreshsession),
 [session lifecycle](https://supabase.com/docs/guides/auth/sessions),
 [user profiles](https://supabase.com/docs/guides/auth/managing-user-data),
 [password storage](https://supabase.com/docs/guides/auth/password-security),
