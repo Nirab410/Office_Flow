@@ -1,0 +1,39 @@
+ OfficeFlow – Testing Documentation
+
+ 1. Introduction
+Testing is performed to ensure that the OfficeFlow system works correctly, reliably, and meets its functional requirements.
+
+ 2. Testing Objectives
+- Verify all system functionalities.
+- Identify and fix software defects.
+- Ensure proper frontend and backend integration.
+- Validate database operations.
+- Ensure system reliability and usability.
+
+ 3. Testing Types
+
+ 3.1 Unit Testing
+Testing individual functions and components independently.
+ 3.2 Integration Testing
+Testing communication between frontend, backend, APIs, and database.
+
+3.3 Functional Testing
+Verifying that each feature works according to requirements.
+
+ 3.4 Validation Testing
+Checking user inputs and error handling.
+
+ 3.5 User Interface Testing
+Checking interface functionality, responsiveness, and usability.
+ 4. Online Meeting Testing
+- Schedule an online meeting.
+- Validate meeting date and time.
+- Add a meeting link.
+- Check meeting notifications.
+- Cancel or reschedule a meeting.
+
+ 5. Test Results
+Record test cases, expected results, actual results, and status.
+
+ 6. Conclusion
+Testing helps ensure that OfficeFlow provides a reliable and user-friendly office management experience.
