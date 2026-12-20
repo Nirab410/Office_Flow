@@ -17,6 +17,7 @@ import DocumentApproval from './pages/DocumentApproval.jsx';
 import EquipmentManagement from './pages/EquipmentManagement.jsx';
 import LeaveManagement from './pages/LeaveManagement.jsx';
 import Login from './pages/Login.jsx';
+import Signup from './pages/Signup.jsx';
 import MeetingRooms from './pages/MeetingRooms.jsx';
 import ServiceRequests from './pages/ServiceRequests.jsx';
 import TaskManagement from './pages/TaskManagement.jsx';
@@ -66,6 +67,7 @@ function App() {
           <Suspense fallback={<div role="status" className="p-5 text-center">Loading OfficeFlow...</div>}>
           <Routes>
             <Route path="/login" element={<Login />} />
+            <Route path="/signup" element={<Signup />} />
             {/* Root redirects to the dashboard. */}
             <Route path="/" element={<Navigate replace to="/dashboard" />} />
             {/* Pages available to any signed-in role. */}
