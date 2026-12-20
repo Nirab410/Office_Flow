@@ -34,8 +34,8 @@ in the existing database. Login verifies credentials and application access, the
 supplies a private session to the API layer. Session verification checks Auth,
 database session state and current application access. Session refresh renews the
 token pair after the same access checks. Logout revokes the current session.
-HTTP endpoints and frontend integration remain later steps. The React login screen
-is still a demo.
+Business HTTP endpoints and frontend integration remain later steps. The React login
+screen is still a demo. The initial HTTP server and health route are available below.
 
 The previous custom password-hashing implementation has been removed. Application
 code must not hash passwords before sending them to Supabase or insert credentials
@@ -49,6 +49,58 @@ From the repository root:
 npm --prefix backend ci
 npm --prefix backend test
 ```
+
+## Local API server foundation
+
+Start the HTTP server from the repository root:
+
+```sh
+npm --prefix backend start
+```
+
+Open `http://127.0.0.1:3001/api/health`. A successful response is:
+
+```json
+{ "status": "ok", "service": "officeflow-api" }
+```
+
+This checks that the HTTP process responds. It does not query the database or verify
+Supabase Auth. Registration/login and other business endpoints are not wired yet.
+Stop the server with Ctrl+C. For automatic restart while editing backend code, use
+`npm --prefix backend run dev` instead of `start`.
+
+The server listens only on the local machine at `127.0.0.1`. It uses `API_PORT` from
+the shell, defaulting to `3001`; `API_PORT=0` requests an available port. For example:
+
+```sh
+API_PORT=3002 npm --prefix backend start
+```
+
+This foundation does not load `backend/.env`, Prisma, or database/Auth configuration.
+The existing `PORT` database-template value is not used for the HTTP port. Importing
+`createApp` from `app.js` also does not start a server. Future API routers can be
+mounted through `createApp({ apiRouter })`, under the `/api` prefix.
+
+Requests support JSON objects/arrays up to 64 KB and parsed cookies. Reading a cookie
+does not authenticate it; future feature services must verify the raw session token.
+Responses disable caching and content sniffing. Errors have one public JSON shape:
+
+```json
+{ "error": { "code": "VALIDATION_ERROR", "message": "Please check the submitted details.", "fieldErrors": {} } }
+```
+
+Known business codes use the HTTP statuses listed in "Errors and testing" below.
+Unknown routes return JSON 404, malformed JSON returns 400, oversized JSON returns
+413 (`PAYLOAD_TOO_LARGE`), and unsupported JSON charset/encoding returns 415
+(`UNSUPPORTED_MEDIA_TYPE`). Unexpected failures return a generic 500 (`INTERNAL_ERROR`)
+without internal causes, stacks, provider responses, or submitted request bodies.
+
+HTTP tests start temporary local servers with fixture routes and no live credentials.
+Run only these foundation checks with `node --test backend/test/api-http.test.cjs`.
+Auth cookies, request-origin/CSRF checks, rate limits, feature routes, and the Vite API
+proxy belong to the following integration steps.
+
+## Database and Auth configuration
 
 Copy `backend/.env.example` to `backend/.env` if needed, preserving your existing
 database credentials. Add these values in your private backend environment file:
