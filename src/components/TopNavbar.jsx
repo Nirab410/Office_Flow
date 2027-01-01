@@ -2,10 +2,11 @@
  * TopNavbar.jsx — Application header for authenticated pages.
  *
  * Shows the current page title, the notification dropdown (scoped to the
- * viewer), the demo role switcher and the profile/sign-out controls.
+ * viewer) and the profile/sign-out controls.
  */
 import { Bell, Menu, UserRound } from 'lucide-react';
-import { Badge, Button, Container, Dropdown, Form, Nav, Navbar } from 'react-bootstrap';
+import { useRef, useState } from 'react';
+import { Alert, Badge, Button, Container, Dropdown, Nav, Navbar } from 'react-bootstrap';
 import { Link, useLocation } from 'react-router-dom';
 
 import { ROLE_LABELS, ROLES, useAuth } from '../context/AuthContext.jsx';
@@ -32,7 +33,19 @@ export default function TopNavbar({ onMenuClick }) {
     '/users': 'User Management', '/settings': 'System Settings', '/employees': 'Employee Directory',
     '/profile': 'My Profile', '/expenses': 'Expense Requests', '/shifts': 'Shift Scheduling', '/analytics': 'Analytics',
   }[pathname] ?? 'OfficeFlow';
-  const { currentUser, logout, switchRole } = useAuth();
+  const { currentUser, logout } = useAuth();
+  const [signingOut, setSigningOut] = useState(false);
+  const [logoutError, setLogoutError] = useState('');
+  const pendingLogout = useRef(false);
+  async function signOut() {
+    if (pendingLogout.current) return;
+    pendingLogout.current = true;
+    setSigningOut(true);
+    setLogoutError('');
+    try { await logout(); }
+    catch { setLogoutError('Sign out could not be completed. Please try again.'); }
+    finally { pendingLogout.current = false; setSigningOut(false); }
+  }
   const data = useOfficeData();
   const events = getOfficeEvents(data, currentUser).slice(0, 30);
   const [read, setRead] = useDemoState(`notification-read:${currentUser?.id ?? 'guest'}`, []);
@@ -69,31 +82,19 @@ export default function TopNavbar({ onMenuClick }) {
               </div>
             </Dropdown.Menu>
           </Dropdown>
-          <Form.Group className="d-flex align-items-center gap-2" controlId="demo-role-switcher">
-            <Form.Label className="mb-0 text-secondary small d-none d-md-block">Demo role</Form.Label>
-            <Form.Select
-              aria-label="Demo role"
-              onChange={(event) => switchRole(event.target.value)}
-              size="sm"
-              value={currentUser?.role ?? ROLES.EMPLOYEE}
-            >
-              {Object.entries(ROLE_LABELS).map(([role, label]) => (
-                <option key={role} value={role}>{label}</option>
-              ))}
-            </Form.Select>
-          </Form.Group>
           <Link to="/profile" aria-label="My profile" className="d-flex align-items-center gap-2 border-start ps-2 text-decoration-none text-dark">
             <UserRound className="text-secondary" size={19} />
             <div className="d-none d-md-block lh-sm">
-              <div className="fw-semibold small">{currentUser?.name ?? 'Demo User'}</div>
+              <div className="fw-semibold small">{currentUser?.name ?? 'Your account'}</div>
               <div className="text-secondary" style={{ fontSize: '0.72rem' }}>
                 {ROLE_LABELS[currentUser?.role] ?? ROLE_LABELS[ROLES.EMPLOYEE]}
               </div>
             </div>
           </Link>
-          <Button aria-label="Sign out" className="ms-1" onClick={logout} size="sm" variant="outline-secondary">
-            Sign out
+          <Button aria-label="Sign out" className="ms-1" disabled={signingOut} onClick={signOut} size="sm" variant="outline-secondary">
+            {signingOut ? 'Signing out...' : 'Sign out'}
           </Button>
+          {logoutError && <Alert className="mb-0" variant="danger">{logoutError}</Alert>}
         </Nav>
       </Container>
     </Navbar>

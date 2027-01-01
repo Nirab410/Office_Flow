@@ -7,7 +7,7 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
-import { AuthProvider } from '../context/AuthContext.jsx';
+import { PageTestAuthProvider as AuthProvider } from '../test/PageTestAuthProvider.jsx';
 import { useDemoState } from '../services/useDemoState.js';
 import TopNavbar from './TopNavbar.jsx';
 

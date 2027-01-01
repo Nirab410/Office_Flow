@@ -1,32 +1,42 @@
 const { AppError, ERROR_CODES } = require('../lib/app-error');
 
-const MIN_PASSWORD_LENGTH = 15;
-const MAX_PASSWORD_LENGTH = 128;
-const MAX_NEW_PASSWORD_BYTES = 72;
+const MIN_NEW_PASSWORD_LENGTH = 6;
+const MAX_NEW_PASSWORD_LENGTH = 10;
+const MAX_LOGIN_PASSWORD_LENGTH = 128;
 const MAX_NAME_LENGTH = 120;
 const MAX_EMAIL_LENGTH = 254;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/u;
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/u;
+const SPECIAL_CHARACTERS = "!@#$%^&*()_+-=[]{};'\":|<>?,./`~";
 
-function passwordError(password, minimumLength, maxBytes = Infinity) {
+function passwordError(password, minimumLength, maximumLength) {
   if (typeof password !== 'string' || password.length === 0) {
     return 'Password is required.';
   }
   // Bound the UTF-16 input before counting Unicode code points.
-  if (password.length > MAX_PASSWORD_LENGTH * 2) {
-    return `Password must be at most ${MAX_PASSWORD_LENGTH} characters.`;
+  if (password.length > maximumLength * 2) {
+    return `Password must be at most ${maximumLength} characters.`;
   }
   if (!password.isWellFormed()) return 'Password contains invalid Unicode characters.';
 
   const length = Array.from(password).length;
-  if (length > MAX_PASSWORD_LENGTH) {
-    return `Password must be at most ${MAX_PASSWORD_LENGTH} characters.`;
+  if (length > maximumLength) {
+    return `Password must be at most ${maximumLength} characters.`;
   }
   if (length < minimumLength) {
     return `Password must be at least ${minimumLength} characters.`;
   }
-  if (Buffer.byteLength(password, 'utf8') > maxBytes) {
-    return `New passwords must fit within ${maxBytes} UTF-8 bytes.`;
+  return null;
+}
+
+function newPasswordError(password) {
+  const basicError = passwordError(password, MIN_NEW_PASSWORD_LENGTH, MAX_NEW_PASSWORD_LENGTH);
+  if (basicError) return basicError;
+  if (!/[A-Z]/.test(password)) return 'Include at least one uppercase letter (A-Z).';
+  if (!/[a-z]/.test(password)) return 'Include at least one lowercase letter (a-z).';
+  if (!/[0-9]/.test(password)) return 'Include at least one number (0-9).';
+  if (!Array.from(password).some(character => SPECIAL_CHARACTERS.includes(character))) {
+    return 'Include at least one special character (for example !, @ or #).';
   }
   return null;
 }
@@ -70,7 +80,7 @@ function validateProfileName(value) {
 
 /** Validate a new password without trimming or otherwise changing the secret. */
 function validateNewPassword(password) {
-  const message = passwordError(password, MIN_PASSWORD_LENGTH, MAX_NEW_PASSWORD_BYTES);
+  const message = newPasswordError(password);
   failIfInvalid(message ? { password: message } : {});
   return password;
 }
@@ -81,7 +91,7 @@ function validateRegistrationInput(input) {
   const fieldErrors = {};
   const name = readName(input.name, fieldErrors);
   const email = readEmail(input.email, fieldErrors);
-  const message = passwordError(input.password, MIN_PASSWORD_LENGTH, MAX_NEW_PASSWORD_BYTES);
+  const message = newPasswordError(input.password);
   if (message) fieldErrors.password = message;
   failIfInvalid(fieldErrors);
 
@@ -94,7 +104,7 @@ function validateLoginInput(input) {
   requireObject(input);
   const fieldErrors = {};
   const email = readEmail(input.email, fieldErrors);
-  const message = passwordError(input.password, 1);
+  const message = passwordError(input.password, 1, MAX_LOGIN_PASSWORD_LENGTH);
   if (message) fieldErrors.password = message;
   failIfInvalid(fieldErrors);
   return { email, password: input.password };

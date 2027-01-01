@@ -8,7 +8,8 @@ import { useEffect } from 'react';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import LeaveManagement from './LeaveManagement.jsx';
-import { AuthProvider, useAuth } from '../context/AuthContext.jsx';
+import { PageTestAuthProvider as AuthProvider } from '../test/PageTestAuthProvider.jsx';
+import { useAuth } from '../context/AuthContext.jsx';
 import { useDemoState } from '../services/useDemoState.js';
 
 /**

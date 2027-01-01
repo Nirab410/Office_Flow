@@ -1,6 +1,23 @@
 # Frontend demo / REST integration boundary
 
-The UI is an **offline presentation prototype**, not production authentication or server authorization. All demo accounts use `demo123`; changing the demo role changes presentation permissions without changing the person's identity. Never put real credentials, confidential documents, or sensitive employee data in this demo.
+Registration now uses `postJson('/auth/register', values)` through the same-origin
+`/api` proxy. The sign-up form submits only name, email and the unchanged password;
+it shows the server's generic confirmation message and safe field errors. It does
+not save credentials or sign in the user.
+
+Authentication now uses the Node API through `authApi.js`: login, session restore,
+cookie renewal and logout. Tokens stay in HttpOnly cookies; the frontend receives
+only the server-verified public user. The app no longer signs in with demo
+credentials, restores browser-stored demo identities or exposes a demo role switcher.
+Sessions are checked before protected pages render, on focus/visibility changes,
+and once per minute in visible tabs. A 401 triggers one refresh attempt; requests
+that change cookies are serialized within a tab. Logout failures stay visible for
+retry. No automatic login/logout retry occurs, and requests time out after 15 seconds.
+
+Business screens still use local presentation records until their feature APIs
+are integrated. They do not yet save tasks, leave, room bookings or other records
+to the shared database. Keep confidential documents and sensitive employee data
+out of this presentation state. Live account profiles are currently read only.
 
 ## State contract
 
@@ -8,7 +25,7 @@ The UI is an **offline presentation prototype**, not production authentication o
 
 Primary collections: `users`, `tasks`, `leaves`, `rooms`, `bookings`, `equipment`, `equipment-requests`, `service-requests`, `documents`, `expenses`, `shifts`, `shiftSwaps`. Settings use `settings`. User-scoped notification receipts use `notification-read:<userId>`; a bounded `activity` collection records demo mutations. Existing collection names are retained for compatibility.
 
-`mockData.js` contains seed records and date helpers. `useOfficeData.js` gathers live workspace data for dashboard and notification selectors. Uploads are demo file data, not real server uploads. Password changes are explicitly simulated; new passwords must never be persisted.
+`mockData.js` contains seed records and date helpers. `useOfficeData.js` gathers local workspace data for dashboard and notification selectors. Uploads are demo file data, not real server uploads. Profile/password editing is disabled for live accounts until its API exists.
 
 Shared presentation helpers are reused across pages: `badgeVariants.js` (status/priority → Bootstrap badge tone), `userFilters.js` (active-user selection) and `useSimulatedLoading.js` (the brief demo spinner delay).
 
@@ -17,7 +34,14 @@ Shared presentation helpers are reused across pages: `badgeVariants.js` (status/
 1. Configure `VITE_API_BASE_URL` in the deployment environment (only public configuration belongs in Vite environment variables).
 2. Add domain repository hooks/services using `apiClient.get/post/patch/delete`. Keep page components independent of transport details. The client supports JSON errors, empty HTTP 204 responses, custom headers, and fetch options such as AbortSignal.
 3. Replace demo collection mutations with server repository operations, refreshing queries after successful mutations. Keep durable event notifications and balances server-authoritative.
-4. Replace demo session/role switching with real authentication. Enforce allowed roles, ownership, self-approval prevention, inventory availability, leave balances, and scheduling conflicts **on the server**, not merely in React.
+4. Authenticate every protected business request with the existing server session service. Enforce allowed roles, ownership, self-approval prevention, inventory availability, leave balances, and scheduling conflicts **on the server**, not merely in React. Authentication itself is already connected.
 5. Replace base64 receipt/document data with multipart uploads and authenticated download URLs. Validate content type/size on the server. Move employee information to appropriately protected storage.
 
-No REST call is made automatically. An unconfigured API client fails clearly instead of accidentally posting to the frontend origin. No backend or database is included.
+The shared `apiClient` remains inert until configured, preserving the optional
+repository interface. `postJson` explicitly selects `/api` for the connected
+registration flow. `authApi` also explicitly selects `/api`. No request is made
+just by importing these helpers; AuthProvider starts session restoration on mount.
+
+`src/test/PageTestAuthProvider.jsx` supplies identities only for isolated tests of
+the existing presentation modules. Application code never imports it. Authentication
+and routing suites exercise the real provider using fake HTTP adapters instead.

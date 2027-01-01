@@ -3,7 +3,7 @@ const { test } = require('node:test');
 const { AppError, ERROR_CODES } = require('../lib/app-error');
 const { validateRegistrationInput, validateLoginInput, validateNewPassword } = require('../auth/validation');
 
-const PASSWORD = 'OfficeFlow example passphrase';
+const PASSWORD = 'OfficeA1!';
 const registration = { name: 'Ayesha Rahman', email: 'ayesha@example.com', password: PASSWORD };
 
 function rejectsField(callback, field) {
@@ -13,7 +13,7 @@ function rejectsField(callback, field) {
 }
 
 test('registration normalizes name/email, preserves passwords and excludes client-owned privileges', () => {
-  const password = '  Preserve these password spaces  ';
+  const password = ' Aa1! ';
   const input = { name: '  Ayesha Rahman  ', email: '  AYESHA@Example.COM  ', password,
     role: 'admin', active: true, id: 'forged', passwordHash: 'forged' };
   assert.deepEqual(validateRegistrationInput(input), { name: 'Ayesha Rahman', email: 'ayesha@example.com', password });
@@ -57,22 +57,33 @@ test('accepts names and email addresses at their length limits', () => {
   assert.equal(validateRegistrationInput(input).name.length, 120);
 });
 
-for (const password of [undefined, null, 123, '', 'a'.repeat(14), 'a'.repeat(129), '\ud800'.repeat(15)]) {
+for (const password of [undefined, null, 123, '', 'Ab1!x', 'Abcdef1234!', '\ud800Aa1b!', 'abcdef1!', 'ABCDEF1!', 'Abcdef!', 'Abcdef1']) {
   test(`rejects an invalid new password: ${JSON.stringify(password)}`, () => {
     rejectsField(() => validateNewPassword(password), 'password');
     rejectsField(() => validateRegistrationInput({ ...registration, password }), 'password');
   });
 }
 
-test('counts Unicode code points for password length and accepts passphrases', () => {
-  rejectsField(() => validateNewPassword('🔐'.repeat(8)), 'password');
-  assert.equal(validateNewPassword('🔐'.repeat(15)), '🔐'.repeat(15));
-  assert.equal(validateNewPassword('🔐'.repeat(18)), '🔐'.repeat(18));
-  rejectsField(() => validateNewPassword('🔐'.repeat(19)), 'password');
-  rejectsField(() => validateNewPassword('🔐'.repeat(129)), 'password');
-  assert.equal(validateNewPassword('a'.repeat(15)), 'a'.repeat(15));
-  assert.equal(validateNewPassword('a'.repeat(72)), 'a'.repeat(72));
-  rejectsField(() => validateNewPassword('a'.repeat(73)), 'password');
+test('new passwords accept both length boundaries and count Unicode code points accurately', () => {
+  for (const password of ['Abc1!x', 'Abcdef12!?', ' Aa1! ', `Aa1!${'🔐'.repeat(6)}`]) {
+    assert.equal(validateNewPassword(password), password);
+    assert.equal(validateRegistrationInput({ ...registration, password }).password, password);
+  }
+  rejectsField(() => validateNewPassword('Aa1!🔐'), 'password');
+  rejectsField(() => validateNewPassword(`Aa1!${'🔐'.repeat(7)}`), 'password');
+});
+
+test('missing uppercase, lowercase, number and special character have clear safe password errors', () => {
+  for (const [password, requirement] of [['abcdef1!', 'uppercase'], ['ABCDEF1!', 'lowercase'], ['Abcdef!', 'number'], ['Abcdef1', 'special character']]) {
+    assert.throws(() => validateNewPassword(password), error =>
+      error.fieldErrors.password.includes(requirement) && !JSON.stringify(error).includes(password));
+  }
+});
+
+test('whitespace and emoji do not satisfy the special-character requirement', () => {
+  for (const password of ['Aa1bb ', 'Aa1🔐🔐🔐']) {
+    assert.throws(() => validateNewPassword(password), error => error.fieldErrors.password.includes('special character'));
+  }
 });
 
 test('login normalizes email without trimming or changing a supplied password', () => {
@@ -82,6 +93,7 @@ test('login normalizes email without trimming or changing a supplied password', 
 
 test('login accepts existing short passwords but rejects missing or oversized values', () => {
   assert.equal(validateLoginInput({ email: registration.email, password: 'old' }).password, 'old');
+  assert.equal(validateLoginInput({ email: registration.email, password: 'Legacy long passphrase' }).password, 'Legacy long passphrase');
   for (const password of [undefined, null, '', 123, 'a'.repeat(129)]) {
     rejectsField(() => validateLoginInput({ email: registration.email, password }), 'password');
   }

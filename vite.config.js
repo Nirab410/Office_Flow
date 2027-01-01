@@ -9,6 +9,13 @@ import { configDefaults, defineConfig } from 'vitest/config';
 
 export default defineConfig({
   plugins: [react()],
+  server: {
+    port: 5173,
+    strictPort: true,
+    proxy: {
+      '/api': { target: 'http://127.0.0.1:3001', changeOrigin: false },
+    },
+  },
   test: {
     // Backend suites use Node's test runner and do not need the browser setup.
     exclude: [...configDefaults.exclude, 'backend/**'],

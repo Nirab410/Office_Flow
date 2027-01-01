@@ -6,9 +6,10 @@
 
 import { useEffect } from 'react';
 import { fireEvent, render, screen, within } from '@testing-library/react';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import MeetingRooms from './MeetingRooms.jsx';
-import { AuthProvider, useAuth } from '../context/AuthContext.jsx';
+import { PageTestAuthProvider as AuthProvider } from '../test/PageTestAuthProvider.jsx';
+import { useAuth } from '../context/AuthContext.jsx';
 
 /**
  * Sign in a fixed user with the given role and render the page.
@@ -31,7 +32,13 @@ function fillBooking(purpose = 'Planning meeting') {
 }
 
 describe('MeetingRooms', () => {
-  beforeEach(() => localStorage.clear());
+  beforeEach(() => {
+    // The fixed December seed bookings must stay future records in these scenarios.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-12T04:00:00Z'));
+    localStorage.clear();
+  });
+  afterEach(() => vi.useRealTimers());
 
   it.each(['admin', 'manager'])('lets %s add and edit persisted rooms with maintenance status', async (role) => {
     const page = render(<AuthProvider><Page role={role} /></AuthProvider>);
