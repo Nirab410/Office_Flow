@@ -9,7 +9,8 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { describe, expect, it } from 'vitest';
 import { useDemoState } from '../services/useDemoState.js';
 import DashboardHome from './DashboardHome.jsx';
-import { AuthProvider, useAuth } from '../context/AuthContext.jsx';
+import { PageTestAuthProvider as AuthProvider } from '../test/PageTestAuthProvider.jsx';
+import { useAuth } from '../context/AuthContext.jsx';
 
 /**
  * Sign in an employee, then render the dashboard.

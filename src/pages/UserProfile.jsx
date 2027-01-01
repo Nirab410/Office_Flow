@@ -18,7 +18,7 @@ import { useDemoState } from '../services/useDemoState.js';
  * @returns {JSX.Element} Profile summary, personal-info form and password panel.
  */
 export default function UserProfile() {
-  const { currentUser, updateProfile } = useAuth();
+  const { currentUser, updateProfile, canEditProfile } = useAuth();
   const [users, setUsers] = useDemoState('users', demoUsers);
   const user = users.find(item => item.id === currentUser?.id) ?? currentUser;
   const [form, setForm] = useState(() => ({ name: user?.name ?? '', email: user?.email ?? '', phone: user?.phone ?? '', department: user?.department ?? '', emergencyContactName: user?.emergencyContactName ?? '', emergencyContactPhone: user?.emergencyContactPhone ?? '' }));
@@ -28,6 +28,10 @@ export default function UserProfile() {
   const [passwordError, setPasswordError] = useState('');
   const [passwordMessage, setPasswordMessage] = useState('');
   if (!currentUser) return <Alert variant="warning">Sign in to view your profile.</Alert>;
+  if (canEditProfile === false) return <>
+    <div className="mb-4"><h1 className="h3 mb-1">My Profile</h1><p className="text-secondary mb-0">Your OfficeFlow account details.</p></div>
+    <Card className="border-0 shadow-sm"><Card.Body className="p-4"><h2 className="h5">{currentUser.name}</h2><p>{currentUser.email}</p><Badge bg="primary">{ROLE_LABELS[currentUser.role]}</Badge><p className="text-secondary mt-3 mb-0">Your role is managed by an administrator. Profile editing is not available yet.</p></Card.Body></Card>
+  </>;
   /**
    * Validate and save personal details to both the roster and the session.
    * @param {Object} event - Form submit event.

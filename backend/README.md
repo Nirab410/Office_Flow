@@ -34,8 +34,10 @@ in the existing database. Login verifies credentials and application access, the
 supplies a private session to the API layer. Session verification checks Auth,
 database session state and current application access. Session refresh renews the
 token pair after the same access checks. Logout revokes the current session.
-Business HTTP endpoints and frontend integration remain later steps. The React login
-screen is still a demo. The initial HTTP server and health route are available below.
+Registration is connected through `POST /api/auth/register` and the React sign-up
+screen. Login, session checks, refresh and logout now have HTTP endpoints and
+React integration. Task, leave, room and other business APIs remain later steps;
+their current frontend screens still use presentation data.
 
 The previous custom password-hashing implementation has been removed. Application
 code must not hash passwords before sending them to Supabase or insert credentials
@@ -65,7 +67,8 @@ Open `http://127.0.0.1:3001/api/health`. A successful response is:
 ```
 
 This checks that the HTTP process responds. It does not query the database or verify
-Supabase Auth. Registration/login and other business endpoints are not wired yet.
+Supabase Auth. Registration and login/session endpoints are available as described
+below; other business endpoints are not wired yet.
 Stop the server with Ctrl+C. For automatic restart while editing backend code, use
 `npm --prefix backend run dev` instead of `start`.
 
@@ -76,7 +79,9 @@ the shell, defaulting to `3001`; `API_PORT=0` requests an available port. For ex
 API_PORT=3002 npm --prefix backend start
 ```
 
-This foundation does not load `backend/.env`, Prisma, or database/Auth configuration.
+Startup and health checks do not load `backend/.env` or connect to Auth/database.
+The first valid authentication operation needing Auth/database loads the existing
+configuration. Anonymous session checks and invalid forms do not load it.
 The existing `PORT` database-template value is not used for the HTTP port. Importing
 `createApp` from `app.js` also does not start a server. Future API routers can be
 mounted through `createApp({ apiRouter })`, under the `/api` prefix.
@@ -97,8 +102,134 @@ without internal causes, stacks, provider responses, or submitted request bodies
 
 HTTP tests start temporary local servers with fixture routes and no live credentials.
 Run only these foundation checks with `node --test backend/test/api-http.test.cjs`.
-Auth cookies, request-origin/CSRF checks, rate limits, feature routes, and the Vite API
-proxy belong to the following integration steps.
+Authentication origin guards, rate limits and cookie handling are described below.
+
+## Login, sessions and logout: connected browser flow
+
+Use the two local servers shown in the registration section. Open
+`http://localhost:5173/login`, then use a registered account with its email
+confirmed when the Supabase project requires confirmation.
+
+| Method | Path | Input | Success |
+| --- | --- | --- | --- |
+| POST | `/api/auth/login` | JSON email/password | 200 `{ user }`, two HttpOnly cookies |
+| GET | `/api/auth/me` | Access cookie | 200 `{ user }` |
+| POST | `/api/auth/refresh` | JSON `{}`, refresh cookie | 200 `{ user }`, rotated cookies |
+| POST | `/api/auth/logout` | JSON `{}`, cookies | 200 `{ message: "Signed out." }`, cleared cookies |
+
+The public user contains only `id`, `name`, `email`, `role` and `active`. Tokens
+never enter JSON, React state, localStorage or sessionStorage. The access cookie
+is `officeflow_access`, scoped to `/api` and bounded by the token expiry. The
+refresh cookie is `officeflow_refresh`, scoped to `/api/auth`, with a seven-day
+browser lifetime. Both are host-only, HttpOnly and SameSite=Lax. `NODE_ENV=production`
+adds Secure; local HTTP development leaves Secure off. Supabase's own session
+policies still determine whether a cookie's token remains valid.
+
+POST handlers require JSON and use the explicit local Origin allowlist. Login
+allows 10 attempts per IP per 15 minutes, refresh 30 and logout 60. These limits
+are separate from registration and Supabase's limits. Production proxy/origin
+configuration and HTTPS hosting remain a separate deployment step.
+
+`api/authentication-service.js` composes all authentication services with one lazy
+database pool and a per-operation Supabase client. `api/registration-service.js`
+preserves the registration-only adapter. Shutdown closes the shared pool once.
+
+`src/services/authApi.js` restores a session through `/me`, then makes one explicit
+refresh attempt on 401. Anonymous/denied sessions end signed out. Dependency
+outages are surfaced separately. Parallel session reads are coalesced; session
+reads, login and logout are serialized within a tab so a late refresh cannot
+overwrite a later login/logout. No automatic login/logout retry occurs. Requests
+have a 15-second timeout. Other tabs recheck on focus/visibility changes, with
+visible tabs also checking once per minute.
+
+AuthContext waits for the server before restoring protected routes and ignores
+legacy browser-stored demo identities and local roster edits. The demo role
+switcher and demo login credentials have been removed from the running app.
+The account profile is read only until profile APIs are integrated, so the old
+presentation editor cannot claim to change a real account or password.
+
+Logout clears cookies after successful revocation or when no usable session
+exists. A provider/database failure returns an error and retains cookies for a
+retry instead of claiming success. Invalid/denied refresh clears both cookies;
+transient errors do not deliberately clear them. Rotation may already have
+occurred before a later dependency failure, so signing in again can still be
+necessary. Server authorization must call `verifySession` on every future
+protected business endpoint; React route guards alone are insufficient.
+
+Automated checks use fake providers/repositories. The owner's real Supabase
+configuration and confirmation email must still be checked manually with an
+agreed test account: sign in, reload, check a second tab, sign out, and confirm a
+protected page returns to login. Email links opened on another device need a
+reachable frontend address and the corresponding Supabase redirect setting.
+
+## Registration API and browser flow
+
+From the repository root, run the API in one terminal and the frontend in another:
+
+```sh
+npm --prefix backend start
+```
+
+```sh
+npm run dev
+```
+
+Open `http://localhost:5173/signup` or follow "Sign up" on the login page. Vite
+forwards `/api` requests to `http://127.0.0.1:3001`. Its port is fixed at 5173 so the
+browser's origin matches the API's local allowlist. If either default port is busy,
+stop that existing development server or deliberately adjust the proxy/origin
+configuration together; do not terminate an unrelated process automatically.
+
+`POST /api/auth/register` accepts UTF-8 JSON containing `{ name, email, password }`.
+The browser validates password confirmation but does not transmit it. The API calls
+the existing registration service; the server validates and normalizes input,
+preserves the password, assigns Employee, and uses verified Auth identity for the
+application profile. Client-supplied roles, owner IDs and account flags are ignored.
+
+A new account and an existing email receive the same HTTP 202 response:
+
+```json
+{ "message": "Registration request received. If email confirmation is required, check your inbox before signing in." }
+```
+
+The response does not log in the user, set session cookies, or return tokens/user
+records. The form disables repeated submits while pending, displays safe server
+field errors, clears passwords after acceptance, and preserves the confirmation
+message. It never stores passwords or session tokens in browser storage.
+
+Browser requests are accepted from `http://localhost:5173` and
+`http://127.0.0.1:5173`. An unapproved `Origin`, `Origin: null`, or a cross-site browser
+request without Origin receives 403. JSON requests from non-browser tools without
+Origin are allowed; this origin guard is not authentication. Non-JSON signup
+requests receive 415. There is no credentialed wildcard CORS configuration.
+
+Registration is limited to 10 attempts per IP per 15 minutes using
+`express-rate-limit`. Invalid forms count as attempts; unapproved origins/non-JSON
+requests do not reach the limiter. Exceeding the limit returns JSON 429 and a
+`Retry-After` header. Supabase's own limits also apply. The current in-memory limiter
+is for this single local server; deployment across processes needs a shared store
+and an explicitly reviewed reverse-proxy/IP configuration.
+
+`api/authentication-service.js` lazily composes the existing services and repositories.
+Validation failures do not load credentials. Once configured, the service is reused
+while each operation still receives an isolated Supabase client. SIGINT/SIGTERM
+shutdown closes the HTTP listener and any initialized database pool.
+
+Automated HTTP tests use simulated Auth/profile dependencies, including duplicate
+email responses, role forgery, failures, origin denial, and rate limiting. Frontend
+tests simulate HTTP responses. No live accounts are created by these tests. To run
+the focused HTTP checks from the root:
+
+```sh
+node --test backend/test/api-http.test.cjs backend/test/api-registration.test.cjs backend/test/api-sessions.test.cjs
+```
+
+Submitting the real browser form uses the credentials in your local `backend/.env`
+and may create a real Supabase account, application profile and confirmation email.
+Use an agreed dedicated test account for that manual integration check. Profile
+creation is not employee onboarding: task assignment and leave still require an
+appropriately linked employee record. Real-account login now uses the connected
+login/session endpoints; successful signup does not automatically sign in.
 
 ## Database and Auth configuration
 
@@ -122,7 +253,7 @@ the terminal's current directory. Environment values already set by the host
 take precedence. `.env` is ignored by Git; commit only `.env.example`.
 `PORT` in the old template is unused by the current database/auth services.
 
-## API teammate: connect the registration service
+## Registration service composition
 
 Use server-owned dependencies, never factories or repositories taken from a
 request body. Create the service during application setup:
@@ -144,11 +275,26 @@ const result = await registration.register(requestBody);
 
 Input is `{ name, email, password }`. Names are trimmed; emails are trimmed and
 lowercased; passwords are preserved exactly. Names are limited to 120 characters
-and emails to 254 characters. New passwords need at least 15 Unicode characters
-and at most 72 UTF-8 bytes to stay within bcrypt's input limit. Login validation
-accepts existing non-empty passwords up to 128 Unicode characters without imposing
-the new-password minimum or byte limit. Supabase can apply additional project
-password policies.
+and emails to 254 characters. New passwords must contain 6-10 Unicode characters,
+at least one uppercase ASCII letter (A-Z), one lowercase ASCII letter (a-z), and
+one number (0-9), and one special character from this set:
+
+~~~text
+!@#$%^&*()_+-=[]{};'":|<>?,./`~
+~~~
+
+Spaces are preserved but do not count as special characters. The sign-up form
+shows a live requirement checklist and character count, plus independent Show/Hide
+buttons for password and confirmation. Both start hidden and reset to hidden after
+successful submission. The API enforces the same password rules.
+Login validation accepts existing non-empty passwords up to 128 Unicode
+characters without imposing the new registration policy.
+
+Supabase can apply additional project password policies. Its minimum length must
+be 6 to accept the full 6-10 range, and its required character settings must agree
+with this policy. If it requires a higher minimum or different character rules, it can
+reject a password that passes the application's form. Project settings are managed
+by the project owner; this change does not update Supabase Auth configuration.
 
 Only the validated name is sent as editable signup metadata (`full_name`).
 Client-supplied IDs, roles, account status, redirects and other metadata are ignored.
@@ -202,9 +348,9 @@ The profile's UUID must match the authenticated identity.
 The API can read `result.session`, containing `accessToken`, `refreshToken`,
 `expiresAt` (Unix seconds), and `tokenType`. This property is non-enumerable:
 ordinary JSON serialization or object spreading exposes only the safe user view.
-Do not log or return session values. The API teammate owns HttpOnly cookie setup,
-Secure cookies in HTTPS deployments, SameSite/CSRF protection, cookie removal,
-and credentialed frontend requests. React will use the Node API for authentication
+Do not log or return session values. The connected HTTP layer provides HttpOnly
+cookie setup, Secure cookies in HTTPS deployments, SameSite/CSRF protection,
+cookie removal and same-origin frontend requests. React uses the Node API for authentication
 rather than managing a separate browser Supabase session.
 
 Expired, missing or inconsistent provider sessions fail closed. Credential
@@ -244,7 +390,7 @@ const result = await sessionService.logout({
   accessToken: accessTokenFromCookie,
   refreshToken: refreshTokenFromCookie,
 });
-// The API handler must clear both cookies in a finally block, including on errors.
+// Clear both cookies after successful revocation. Keep failures visible for retry.
 ```
 
 `verifySession(rawAccessToken)` first checks bounded token structure and expiry,
@@ -280,7 +426,7 @@ cannot identify/revoke an unknown remote session. Pass both cookies for logout.
 
 After a provider revocation response, the service checks that the session is no
 longer active before reporting success. Provider/DB failures remain errors; the
-API still clears local cookies in its finally block. Successful logout makes the
+API preserves cookies so a retry can be attempted. Successful logout makes the
 old token fail later OfficeFlow requests that use `verifySession`, even before
 its JWT expiry. This guarantee applies to the Node API; other clients calling
 Supabase directly need their own appropriate access policies.
@@ -326,7 +472,7 @@ to revoke that exact session with local scope. Cleanup is best effort and does
 not replace the original error. A denied refresh may therefore require sign-in
 again, including after a dependency outage following rotation.
 
-The API teammate owns the refresh endpoint, request/CSRF protection, cookie flags,
+The HTTP layer provides the refresh endpoint, request/CSRF protection, cookie flags,
 cookie replacement and browser retry behavior. Do not require a still-valid access
 token before allowing the refresh handler to call this service. Clear both cookies
 on 401/403; surface transient 429/503 failures without granting application access.
@@ -376,7 +522,9 @@ payloads. Translate known errors explicitly rather than sending raw provider/DB 
 | `SERVICE_UNAVAILABLE` | 503 |
 
 The API layer owns request/response handling, body-size limits, rate limiting,
-cookie handling and generic HTTP 500 responses for unexpected failures.
+cookie handling and generic HTTP 500 responses for unexpected failures. Registration
+HTTP handling, login/session cookie handling and the shared errors/body limit are
+implemented. The remaining business HTTP routes are the next steps.
 
 Automated tests use fake Auth/database dependencies and never register live
 accounts. Config tests also construct the pinned SDK client without contacting

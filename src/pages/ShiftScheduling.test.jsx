@@ -6,7 +6,7 @@
 
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { AuthProvider } from '../context/AuthContext.jsx';
+import { PageTestAuthProvider as AuthProvider } from '../test/PageTestAuthProvider.jsx';
 import ShiftScheduling from './ShiftScheduling.jsx';
 import { getTodayISO } from '../services/mockData.js';
 

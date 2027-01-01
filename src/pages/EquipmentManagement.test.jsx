@@ -8,7 +8,8 @@ import { useEffect } from 'react';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
 import EquipmentManagement from './EquipmentManagement.jsx';
-import { AuthProvider, useAuth } from '../context/AuthContext.jsx';
+import { PageTestAuthProvider as AuthProvider } from '../test/PageTestAuthProvider.jsx';
+import { useAuth } from '../context/AuthContext.jsx';
 import { getTodayISO } from '../services/mockData.js';
 
 /**

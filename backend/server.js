@@ -1,4 +1,8 @@
 const { createApp } = require('./app');
+const { createRegistrationRouter } = require('./api/registration-router');
+const express = require('express');
+const { createLazyAuthenticationService } = require('./api/authentication-service');
+const { createSessionRouter } = require('./api/session-router');
 
 function parseApiPort(value) {
   if (value === undefined) return 3001;
@@ -9,12 +13,22 @@ function parseApiPort(value) {
 }
 
 function main() {
+  let port;
+  try { port = parseApiPort(process.env.API_PORT); }
+  catch {
+    console.error('Unable to start OfficeFlow API. API_PORT must be a whole number from 0 to 65535.');
+    process.exitCode = 1;
+    return;
+  }
+  const authentication = createLazyAuthenticationService();
   let server;
   try {
-    // Shell environment only at this checkpoint; no .env or database modules are loaded.
-    server = createApp().listen(parseApiPort(process.env.API_PORT), '127.0.0.1');
+    const apiRouter = express.Router();
+    apiRouter.use(createRegistrationRouter({ registration: authentication }));
+    apiRouter.use(createSessionRouter({ authentication }));
+    server = createApp({ apiRouter }).listen(port, '127.0.0.1');
   } catch {
-    console.error('Unable to start OfficeFlow API. API_PORT must be a whole number from 0 to 65535.');
+    console.error('Unable to start OfficeFlow API. Check the local server configuration.');
     process.exitCode = 1;
     return;
   }
@@ -35,12 +49,14 @@ function main() {
     closing = true;
     const timer = setTimeout(() => {
       server.closeAllConnections();
-      process.exitCode = 1;
+      process.exit(1);
     }, 5000);
     timer.unref();
-    server.close(error => {
-      clearTimeout(timer);
+    server.close(async error => {
       if (error) process.exitCode = 1;
+      try { await authentication.close(); }
+      catch { process.exitCode = 1; }
+      clearTimeout(timer);
     });
   }
   process.once('SIGINT', shutdown);

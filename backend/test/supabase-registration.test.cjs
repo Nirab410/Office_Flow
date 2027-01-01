@@ -4,7 +4,7 @@ const { createRegistrationService } = require('../auth/registration');
 const { AppError, ERROR_CODES } = require('../lib/app-error');
 
 const ID = 'df350f34-70d2-438c-85fa-212c53b6039a';
-const input = { name: 'Ayesha Rahman', email: 'ayesha@example.com', password: 'OfficeFlow registration passphrase' };
+const input = { name: 'Ayesha Rahman', email: 'ayesha@example.com', password: 'OfficeA1!' };
 
 function fixture({ response = { data: { user: { id: ID }, session: null }, error: null }, signUp, profiles } = {}) {
   const calls = { clients: 0, requests: [], profiles: [], roleChecks: 0 };
@@ -29,7 +29,7 @@ function hasCode(code) { return error => error instanceof AppError && error.code
 
 test('normalized signup delegates the unchanged password to Supabase and provisions the profile', async () => {
   const { service, calls } = fixture();
-  const password = '  Keep these password spaces  ';
+  const password = ' Aa1! ';
   const result = await service.register({ ...input, name: ' Ayesha Rahman ', email: ' AYESHA@EXAMPLE.COM ', password,
     role: 'Admin', role_id: 1, id: 'forged', is_active: false, options: { data: { role: 'admin' } } });
   assert.deepEqual(calls.requests, [{ email: input.email, password, options: { data: { full_name: input.name } } }]);

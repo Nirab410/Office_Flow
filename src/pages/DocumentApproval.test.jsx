@@ -8,7 +8,8 @@ import { useEffect } from 'react';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import DocumentApproval from './DocumentApproval.jsx';
-import { AuthProvider, useAuth } from '../context/AuthContext.jsx';
+import { PageTestAuthProvider as AuthProvider } from '../test/PageTestAuthProvider.jsx';
+import { useAuth } from '../context/AuthContext.jsx';
 
 /**
  * Sign in a role and render the page with role-switch buttons.

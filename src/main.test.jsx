@@ -5,14 +5,24 @@
  */
 
 import { fireEvent, render, screen, within } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './main.jsx';
+import { authApi } from './services/authApi.js';
+
+vi.mock('./services/authApi.js', () => ({ authApi: { loadSession: vi.fn(), login: vi.fn(), logout: vi.fn() } }));
+let verifiedUser;
+beforeEach(() => {
+  verifiedUser = null;
+  vi.resetAllMocks();
+  authApi.loadSession.mockImplementation(async () => verifiedUser);
+  authApi.logout.mockImplementation(async () => { verifiedUser = null; return { message: 'Signed out.' }; });
+});
 
 /**
- * Seed a signed-in employee session in sessionStorage.
+ * Supply a verified employee identity through the fake HTTP adapter.
  */
 function demoSession() {
-  sessionStorage.setItem('officeflow:demo-session', JSON.stringify({ id: 'employee-1', name: 'Ayesha Rahman', role: 'employee' }));
+  verifiedUser = { id: 'employee-1', name: 'Ayesha Rahman', email: 'ayesha@example.test', role: 'employee', active: true };
 }
 
 describe('OfficeFlow integration', () => {
@@ -23,7 +33,7 @@ describe('OfficeFlow integration', () => {
     ['manager', '/analytics', 'Analytics'], ['employee', '/profile', 'My Profile'],
     ['employee', '/expenses', 'Expense Management'], ['employee', '/shifts', 'Shift Scheduling'],
   ])('allows %s to open %s', async (role, path, heading) => {
-    sessionStorage.setItem('officeflow:demo-session', JSON.stringify({ id: `${role}-1`, name: 'Route Tester', role }));
+    verifiedUser = { id: `${role}-1`, name: 'Route Tester', email: 'tester@example.test', role, active: true };
     window.history.replaceState({}, '', path);
     render(<App />);
     expect(await screen.findByRole('heading', { name: heading, level: 1 })).toBeInTheDocument();
@@ -56,16 +66,28 @@ describe('OfficeFlow integration', () => {
     expect(window.location.pathname).toBe('/login');
   });
 
-  it('uses the real navbar role switcher and signs out', async () => {
+  it('shows the server role without a demo switcher and signs out through the API', async () => {
     demoSession();
     window.history.replaceState({}, '', '/dashboard');
     render(<App />);
     expect(await screen.findByText('Pending Tasks')).toBeInTheDocument();
-    fireEvent.change(screen.getByRole('combobox', { name: 'Demo role' }), { target: { value: 'manager' } });
-    expect(await screen.findByText('Team Members')).toBeInTheDocument();
+    expect(screen.queryByRole('combobox', { name: 'Demo role' })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
     expect(await screen.findByText('Sign in to your account')).toBeInTheDocument();
     expect(sessionStorage.getItem('officeflow:demo-session')).toBeNull();
+    expect(authApi.logout).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the user signed in and offers retry when server-side logout fails', async () => {
+    demoSession();
+    authApi.logout.mockRejectedValueOnce(new Error('offline'));
+    window.history.replaceState({}, '', '/dashboard');
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign out' }));
+    expect(await screen.findByText(/Sign out could not be completed/)).toBeInTheDocument();
+    expect(window.location.pathname).toBe('/dashboard');
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+    expect(await screen.findByText('Sign in to your account')).toBeInTheDocument();
   });
 
   it('navigates from the mobile drawer to a feature page', async () => {

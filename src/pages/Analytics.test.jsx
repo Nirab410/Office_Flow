@@ -7,7 +7,7 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Analytics from './Analytics.jsx';
-import { AuthProvider } from '../context/AuthContext.jsx';
+import { PageTestAuthProvider as AuthProvider } from '../test/PageTestAuthProvider.jsx';
 import { useDemoState } from '../services/useDemoState.js';
 import { demoUsers, initialTasks } from '../services/mockData.js';
 
