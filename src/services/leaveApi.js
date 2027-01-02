@@ -56,11 +56,15 @@ export function createLeaveApi({ client = createApiClient('/api'), authenticatio
     signal?.addEventListener('abort', abort, { once: true });
     let timedOut = false;
     const timer = setTimeout(() => { timedOut = true; controller.abort(); }, 15_000);
-    try { return method === 'POST' ? await client.post(path, body, { signal: controller.signal })
-      : await client.get(path, { signal: controller.signal }); }
+    try {
+      if (method === 'POST') return await client.post(path, body, { signal: controller.signal });
+      if (method === 'PATCH') return await client.patch(path, body, { signal: controller.signal });
+      return await client.get(path, { signal: controller.signal });
+    }
     catch (error) {
       if (timedOut && !signal?.aborted) throw new ApiError(method === 'GET' ? 'Loading leave information took too long. Please try again.'
-        : 'Submitting leave took too long. Check your request list before trying again.', { code: 'TIMEOUT' });
+        : method === 'POST' ? 'Submitting leave took too long. Check your request list before trying again.'
+          : 'Saving the leave decision took too long. Check the request list before trying again.', { code: 'TIMEOUT' });
       throw error;
     } finally { clearTimeout(timer); signal?.removeEventListener('abort', abort); }
   }
@@ -76,6 +80,34 @@ export function createLeaveApi({ client = createApiClient('/api'), authenticatio
     }
   }
   return {
+    async reviewLeave(leaveId, status, { expectedUserId, expectedOwnerId } = {}) {
+      let sent = false;
+      try {
+        const user = await authentication.loadSession();
+        if (!user || (expectedUserId && user.id !== expectedUserId)) {
+          throw new ApiError('Your session has changed. Please sign in again.', { status: 401, code: 'UNAUTHENTICATED' });
+        }
+        if (user.active !== true || !['manager', 'hr', 'admin'].includes(user.role)
+          || (expectedOwnerId && expectedOwnerId.toLowerCase() === user.id.toLowerCase())) {
+          throw new ApiError('Your account cannot review this leave request.', { status: 403, code: 'FORBIDDEN' });
+        }
+        if (!isRequestId(leaveId) || !['approved', 'rejected'].includes(status)) {
+          throw new ApiError('Choose a valid leave request and decision.', { status: 400, code: 'VALIDATION_ERROR' });
+        }
+        sent = true;
+        const result = await request('/leaves/' + leaveId + '/review', undefined, { method: 'PATCH', body: { status } });
+        const leave = readLeavePage({ leaves: [result?.leave], pagination: { limit: 1, hasMore: false, nextBeforeId: null } }, 1).leaves[0];
+        if (leave.id !== leaveId || leave.status !== status || leave.reviewedBy !== user.id || leave.reviewedAt === null
+          || (expectedOwnerId && leave.employeeUserId !== expectedOwnerId)) throw invalid();
+        return leave;
+      } catch (error) {
+        const safe = error instanceof ApiError ? new ApiError(error.message, error)
+          : new ApiError('The decision could not be confirmed. Please check the request list.', { code: 'REQUEST_FAILED' });
+        safe.outcomeUnknown = sent && (safe.code === 'INVALID_RESPONSE'
+          || ![400, 401, 403, 404, 409, 413, 415, 422, 429].includes(safe.status));
+        throw safe;
+      }
+    },
     async submitLeave(input, { expectedUserId } = {}) {
       let sent = false;
       try {

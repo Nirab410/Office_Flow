@@ -10,6 +10,7 @@ import { useLeaveBalances, useLeaveList } from '../services/useLeaveData.js';
 import { officeToday } from '../services/officeDate.js';
 import { statusVariant } from '../services/badgeVariants.js';
 import LeaveApplicationModal from '../components/LeaveApplicationModal.jsx';
+import LeaveReviewModal from '../components/LeaveReviewModal.jsx';
 
 function ReadError({ error, onRetry, balances = false }) {
   const message = error instanceof ApiError ? error.message : 'Leave information could not be loaded. Please try again.';
@@ -27,10 +28,12 @@ function LeaveWorkspace({ user }) {
   const [yearError, setYearError] = useState('');
   const balances = useLeaveBalances(year, user.id);
   const [applicationTypes, setApplicationTypes] = useState(null);
+  const [review, setReview] = useState(null);
   const mounted = useRef(false);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const configuredTypes = (balances.summary?.balances ?? []).map(row => row.type);
   const canApply = ['employee', 'manager', 'hr', 'admin'].includes(user.role);
+  const canReview = ['manager', 'hr', 'admin'].includes(user.role);
   const types = [...new Set([...(balances.summary?.balances ?? []).map(row => row.type), ...list.types, list.query.type].filter(Boolean))].sort();
   const fields = list.error instanceof ApiError ? list.error.fieldErrors : {};
   function refresh() { list.reload(); balances.reload(); }
@@ -41,6 +44,14 @@ function LeaveWorkspace({ user }) {
   function submitted() {
     if (!mounted.current) return;
     checkApplications(); toast.success('Leave application submitted.');
+  }
+  function checkReviews() {
+    if (!mounted.current) return;
+    setReview(null); list.reload(); balances.reload();
+  }
+  function reviewed(leave) {
+    if (!mounted.current) return;
+    checkReviews(); toast.success('Leave request ' + leave.status + '.');
   }
   function loadYear(event) {
     event.preventDefault();
@@ -58,7 +69,7 @@ function LeaveWorkspace({ user }) {
       <div className="d-flex flex-wrap gap-2"><Button variant="outline-primary" disabled={list.loading || balances.loading} onClick={refresh}>
         <RefreshCw size={17} aria-hidden="true" /> <span className="ms-1">Refresh leave information</span>
       </Button>{canApply && <Button disabled={balances.loading || Boolean(balances.error) || !configuredTypes.length}
-        onClick={() => setApplicationTypes([...configuredTypes])}><Plus size={17} aria-hidden="true" /> <span className="ms-1">Apply for leave</span></Button>}</div>
+        onClick={() => { setReview(null); setApplicationTypes([...configuredTypes]); }}><Plus size={17} aria-hidden="true" /> <span className="ms-1">Apply for leave</span></Button>}</div>
     </div>
 
     <section aria-labelledby="leave-balances-heading" className="mb-4">
@@ -110,12 +121,17 @@ function LeaveWorkspace({ user }) {
       {list.loading ? <p role="status"><Spinner size="sm" animation="border" aria-hidden="true" /> Loading leave requests...</p>
         : list.error ? <ReadError error={list.error} onRetry={list.reload} />
           : list.leaves.length ? <div className="table-responsive"><Table hover className="mb-0 align-middle">
-            <thead className="table-light"><tr><th>Employee and reason</th><th>Type</th><th>Dates</th><th>Days</th><th>Status</th></tr></thead>
+            <thead className="table-light"><tr><th>Employee and reason</th><th>Type</th><th>Dates</th><th>Days</th><th>Status</th>{canReview && <th>Review</th>}</tr></thead>
             <tbody>{list.leaves.map(leave => <tr key={leave.id}>
               <td><div className="fw-semibold">{leave.employeeName}</div><div className="small text-secondary" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{leave.reason}</div></td>
               <td>{leave.type}</td><td><time dateTime={leave.startDate}>{leave.startDate}</time> – <time dateTime={leave.endDate}>{leave.endDate}</time></td>
               <td>{leave.days}</td><td><Badge bg={statusVariant(LEAVE_STATUS_LABELS[leave.status])}
                 text={leave.status === 'pending' ? 'dark' : undefined}>{LEAVE_STATUS_LABELS[leave.status]}</Badge></td>
+              {canReview && <td>{leave.status === 'pending' && leave.employeeUserId.toLowerCase() !== user.id.toLowerCase()
+                ? <div className="d-flex gap-2">{[['approved', 'Approve', 'success'], ['rejected', 'Reject', 'danger']].map(([decision, action, tone]) =>
+                  <Button key={decision} size="sm" variant={'outline-' + tone} aria-label={action + ' leave for ' + leave.employeeName}
+                    onClick={() => { setApplicationTypes(null); setReview({ leave, decision }); }}>{action}</Button>)}
+                </div> : <span className="small text-secondary">{leave.status === 'pending' ? 'Another reviewer required' : '—'}</span>}</td>}
             </tr>)}</tbody>
           </Table></div> : <Alert variant="light" className="mb-0">{filtered ? 'No leave requests match the selected filters.' : 'No leave requests are available for your account yet.'}</Alert>}
     </Card.Body><Card.Footer className="bg-white border-0 d-flex justify-content-between align-items-center gap-2 p-4">
@@ -125,6 +141,8 @@ function LeaveWorkspace({ user }) {
     </Card.Footer></Card>
     {applicationTypes && canApply && <LeaveApplicationModal userId={user.id} types={applicationTypes} onHide={() => setApplicationTypes(null)}
       onSubmitted={submitted} onCheckList={checkApplications} />}
+    {review && canReview && <LeaveReviewModal key={review.leave.id + ':' + review.decision} leave={review.leave} decision={review.decision}
+      userId={user.id} onHide={() => setReview(null)} onReviewed={reviewed} onCheckList={checkReviews} />}
   </>;
 }
 

@@ -23,7 +23,7 @@ can edit/reassign through `EditTaskModal.jsx` and confirm permanent deletion thr
 `DeleteTaskModal.jsx`. No local
 write simulation is used. The Leave screen also reads authenticated request
 history and yearly personal balances, with real application submission connected
-and review integration pending.
+and confirmed Manager/HR/Admin review connected.
 Other business screens and
 dashboard/navbar task summaries still use presentation records. Keep confidential
 documents and sensitive employee data out of presentation state. Live account
@@ -89,7 +89,7 @@ employee links show a balance error while history stays usable. Reads time out
 after 15 seconds, renew once on 401, and abort/ignore stale responses. Workspace
 state resets on identity/role changes. The Leave screen no longer reads/writes
 demo collections, simulates delays or performs local application/review actions.
-Apply for leave now submits to the API; approval/rejection controls are still pending.
+Apply for leave now submits to the API; approval/rejection uses a confirmation dialog.
 
 `LeaveApplicationModal.jsx` takes its type options from the loaded personal
 balance summary, validates the four fields, and previews inclusive calendar days.
@@ -100,6 +100,18 @@ POST is never automatically replayed. Success clears request filters, fetches
 the first page and refreshes the selected year's balances. Pending leave does
 not deduct approved usage. Uncertain results disable resubmission and refresh
 the request list on Check request list or closing; old-account callbacks are ignored.
+
+`LeaveReviewModal.jsx` confirms approval/rejection for other employees' pending
+requests. Only Manager/HR/Admin roles see controls, and own requests require a
+different reviewer. Personal balance setup errors do not hide reviewable rows.
+Before PATCH, the session/reviewer is checked. Only the desired status is sent,
+and the returned request/owner/reviewer/status/timestamp must match. Saving blocks
+duplicates and closing. No PATCH is replayed. Confirmed decisions refetch page
+one with the latest filters and the current user's personal balance summary.
+A 404/409 or uncertain result requires refreshing before another attempt. The
+applicant's paid balance updates on the server; the reviewer's cards still show
+their own allowance. Other accounts need a refresh to see changes. No local
+balance deduction, browser task/leave mutation or real-time subscription is used.
 
 ## State contract
 

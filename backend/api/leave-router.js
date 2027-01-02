@@ -59,14 +59,18 @@ function publicBalanceSummary(result) {
   } catch (cause) { throw unavailable(cause); }
 }
 
-function createLeaveRouter({ leaves, allowedOrigins = LOCAL_FRONTEND_ORIGINS, submitLimit = 30 } = {}) {
-  if (!leaves || ['listLeaves', 'getMyLeaveBalances', 'submitLeave'].some(method => typeof leaves[method] !== 'function')) {
-    throw new TypeError('Leave listing, balance and submission services are required.');
+function createLeaveRouter({ leaves, allowedOrigins = LOCAL_FRONTEND_ORIGINS, submitLimit = 30, reviewLimit = 60 } = {}) {
+  if (!leaves || ['listLeaves', 'getMyLeaveBalances', 'submitLeave', 'reviewLeave'].some(method => typeof leaves[method] !== 'function')) {
+    throw new TypeError('Leave listing, balance, submission and review services are required.');
   }
   if (!Number.isInteger(submitLimit) || submitLimit < 1) throw new TypeError('A positive leave submission limit is required.');
+  if (!Number.isInteger(reviewLimit) || reviewLimit < 1) throw new TypeError('A positive leave review limit is required.');
   const browserJson = requireBrowserJson(allowedOrigins);
   const submitLimiter = rateLimit({ limit: submitLimit, windowMs: 15 * 60 * 1000, standardHeaders: true, legacyHeaders: false,
     handler(_req, _res, next) { next(new AppError(ERROR_CODES.RATE_LIMITED, 'Too many leave applications. Please try again later.')); },
+  });
+  const reviewLimiter = rateLimit({ limit: reviewLimit, windowMs: 15 * 60 * 1000, standardHeaders: true, legacyHeaders: false,
+    handler(_req, _res, next) { next(new AppError(ERROR_CODES.RATE_LIMITED, 'Too many leave review attempts. Please try again later.')); },
   });
   const router = express.Router();
   router.get('/leaves/balances', async (req, res) => {
@@ -77,6 +81,9 @@ function createLeaveRouter({ leaves, allowedOrigins = LOCAL_FRONTEND_ORIGINS, su
   });
   router.post('/leaves', browserJson, submitLimiter, async (req, res) => {
     res.status(201).json(publicLeaveResult(await leaves.submitLeave(req.cookies?.[ACCESS_COOKIE], req.body)));
+  });
+  router.patch('/leaves/:leaveId/review', browserJson, reviewLimiter, async (req, res) => {
+    res.json(publicLeaveResult(await leaves.reviewLeave(req.cookies?.[ACCESS_COOKIE], req.params.leaveId, req.body)));
   });
   return router;
 }

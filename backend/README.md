@@ -24,8 +24,9 @@ Request lists/lookups enforce current visibility, and yearly balance summaries
 always belong to the signed-in user. Request listing and yearly personal balances
 are connected through `GET /api/leaves` and `GET /api/leaves/balances` and the Leave
 screen. `POST /api/leaves` and the Apply for leave form now submit real pending
-applications. Review HTTP/frontend integration and live workflow verification
-remain pending.
+applications. `PATCH /api/leaves/:leaveId/review` and confirmation dialogs connect
+Manager/HR/Admin approval/rejection with the existing atomic balance updates.
+Live workflow verification still needs prepared accounts.
 
 Meeting-room booking, reservation reads/cancellation and room-management services are
 documented in [`rooms/README.md`](rooms/README.md). Creation locks the room,
@@ -46,7 +47,7 @@ Registration is connected through `POST /api/auth/register` and the React sign-u
 screen. Login, session checks, refresh and logout now have HTTP endpoints and
 React integration. Task listing, lookup, creation, editing, status, deletion and
 eligible-assignee HTTP endpoints are implemented. Leave list/balance reads are also
-connected, including leave submission; leave review, room and other business APIs remain later steps. The task
+connected, including leave submission/review; room and other business APIs remain later steps. The task
 and Leave screens read database records; other business screens and dashboard/notification
 summaries still use presentation data.
 

@@ -4,8 +4,9 @@ The backend implements validation, internal permissions, calendar calculations
 and transactional submission/approval/rejection, scoped request reads and yearly
 balance summaries. `GET /api/leaves` and `GET /api/leaves/balances` and the Leave
 screen now read database records. `POST /api/leaves` and the Apply for leave form
-submit real applications. Review routes/actions are the next integration step;
-no local write simulation remains on this screen.
+submit real applications. `PATCH /api/leaves/:leaveId/review` and confirmation
+dialogs connect approval/rejection to the existing transaction. No local write
+simulation remains on this screen. Live checks need prepared accounts.
 
 ## Connected HTTP reads and screen
 
@@ -43,9 +44,8 @@ resets the workspace. No leave records, defaults or credentials are read from
 or persisted to browser storage. Other screens and dashboard/navbar summaries
 still use their separate presentation records.
 
-Application submission is connected as described below. No review PATCH route
-or approval/rejection controls exist yet. No schema, environment, account or
-role changes are made by these integrations.
+Application submission and confirmed review are connected as described below.
+No schema, environment, account or role changes are made by these integrations.
 
 Manual local check: sign in, visit the Leave page and compare it with
 `http://localhost:5173/api/leaves` and
@@ -102,11 +102,65 @@ HTTP request does not guarantee that a server transaction stopped.
 Live manual check needs an active linked employee and configured type/allowance:
 open `/leaves`, submit a short future-dated request, verify Pending and reload.
 Its approved usage should stay unchanged. Overlapping dates should return a
-conflict and out-of-quota dates a field error. Approving/rejecting this request
-remains the next integration step. Automated checks use fake sessions/stores.
+conflict and out-of-quota dates a field error. A different Manager/HR/Admin account
+can review it using the connected flow below. Automated checks use fake sessions/stores.
 
 ```sh
 node --test backend/test/api-leave-submission.test.cjs
+```
+
+## Connected approval and rejection
+
+`PATCH /api/leaves/:leaveId/review` accepts JSON `{ status: 'approved' }` or
+`{ status: 'rejected' }` and returns HTTP 200 `{ leave }` after the existing review
+transaction commits. Manager, HR and Admin accounts can review other employees'
+pending requests. Employee accounts cannot review, and all reviewers are blocked
+from deciding their own request. Current database profile/role, ownership and
+pending status are checked under the existing locks. A reviewer does not need
+an employee record of their own.
+
+The endpoint reuses the JSON/Origin guard and has a separate in-memory limit of
+60 attempts per IP per 15 minutes (429 plus Retry-After). Invalid IDs/decisions
+return 400, missing sessions 401, denied access/self-review 403, absent requests
+404, and already reviewed/overlapping requests 409. Approval allowance failures
+return 400 with a field explanation. Unexpected dependency failures return safe
+503, with decision and yearly balance changes rolled back together. Incoming
+owner/reviewer/date/reason/day-count/allowance fields do not affect the decision.
+
+Approve/Reject buttons appear only for eligible workspace rows. Own pending
+requests show Another reviewer required; resolved/cancelled requests are read
+only. `LeaveReviewModal.jsx` displays the selected employee, dates, type and reason
+and requires explicit confirmation. Opening/cancelling sends no PATCH. Before
+sending, the client checks/renews the session and compares the current reviewer
+with the dialog owner. Only `{ status }` is sent. The response must match the
+request, decision, owner and reviewer and contain a valid review timestamp before
+success is reported. Saving blocks duplicate decisions and normal closing.
+
+PATCH is never replayed automatically, including after 401. Confirmed success
+fetches page one with the latest filters and reloads the signed-in user's own
+balance summary. A reviewed request can leave a Pending-only view. No local
+balance arithmetic or browser-storage mutation occurs. A 404/409 requires checking
+the request list before another attempt. Timeout/network/5xx/malformed results
+after sending may have committed: confirmation stays disabled, and Check request
+list or closing refreshes. Old-account/role callbacks are ignored.
+
+Approval rechecks overlaps and quota and synchronizes each touched year's paid
+balance atomically. Rejection changes no balances; Unpaid Leave has no paid quota
+or balance writes. The cards always remain personal: a reviewer sees their own
+allowances, while the applicant sees updated approved usage after signing in or
+refreshing their page. Other open browsers are not updated by a real-time feed.
+
+Live manual check: Employee submits a short future-dated application; another
+Manager/HR/Admin confirms approval. Sign back in as the Employee, refresh and
+verify Approved and updated allowance for the relevant year. Submit a separate
+non-overlapping request and reject it; approved usage must stay unchanged. Verify
+the reviewer cannot review their own request. These live checks remain pending
+until the database teammate prepares the accounts/onboarding/configuration.
+Automated HTTP/UI checks use fake sessions/stores, and existing repository tests
+exercise exact quota arithmetic, concurrency and rollback behavior.
+
+```sh
+node --test backend/test/api-leave-review.test.cjs
 ```
 
 ## API teammate: submit leave
