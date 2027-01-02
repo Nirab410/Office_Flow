@@ -1,4 +1,4 @@
-/** Database task listing, creation, editing/reassignment and authorized status changes. */
+/** Database task listing and authorized task mutations. */
 import { useEffect, useRef, useState } from 'react';
 import { ClipboardList, Filter, Plus, RefreshCw, Search } from 'lucide-react';
 import { toast } from 'react-toastify';
@@ -11,11 +11,13 @@ import { useTaskList } from '../services/useTaskList.js';
 import CreateTaskModal from '../components/CreateTaskModal.jsx';
 import TaskStatusEditor from '../components/TaskStatusEditor.jsx';
 import EditTaskModal from '../components/EditTaskModal.jsx';
+import DeleteTaskModal from '../components/DeleteTaskModal.jsx';
 
 function TaskList({ user }) {
   const list = useTaskList();
   const [creating, setCreating] = useState(false);
   const [editingId, setEditingId] = useState(null);
+  const [deletingTask, setDeletingTask] = useState(null);
   const [statusWarning, setStatusWarning] = useState(null);
   const mounted = useRef(false);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
@@ -27,6 +29,12 @@ function TaskList({ user }) {
     if (!mounted.current) return;
     checkEditedList();
     toast.success('Task details updated.');
+  }
+  function checkDeletedList() { setDeletingTask(null); list.refreshAfterMutation(); }
+  function deleted() {
+    if (!mounted.current) return;
+    checkDeletedList();
+    toast.success('Task deleted.');
   }
   function checkStatusList() {
     if (!mounted.current) return;
@@ -54,7 +62,7 @@ function TaskList({ user }) {
         <Button variant="outline-primary" disabled={list.loading} onClick={list.reload}>
           <RefreshCw size={17} aria-hidden="true" /> <span className="ms-1">Refresh tasks</span>
         </Button>
-        {canManage && <Button onClick={() => { setEditingId(null); setCreating(true); }}><Plus size={17} aria-hidden="true" /> <span className="ms-1">Create task</span></Button>}
+        {canManage && <Button onClick={() => { setDeletingTask(null); setEditingId(null); setCreating(true); }}><Plus size={17} aria-hidden="true" /> <span className="ms-1">Create task</span></Button>}
       </div>
     </div>
 
@@ -139,8 +147,12 @@ function TaskList({ user }) {
                 <td>{task.dueDate ? <time dateTime={task.dueDate}>{task.dueDate}</time> : <span className="text-secondary">Not set</span>}</td>
                 <td><TaskStatusEditor key={task.id + ':' + task.status} task={task} user={user}
                   onSaved={statusSaved} onCheckList={checkStatusList} onUncertain={statusUncertain} /></td>
-                {canManage && <td><Button size="sm" variant="outline-primary" aria-label={'Edit ' + task.title}
-                  onClick={() => { setCreating(false); setEditingId(task.id); }}>Edit</Button></td>}
+                {canManage && <td><div className="d-flex gap-2">
+                  <Button size="sm" variant="outline-primary" aria-label={'Edit ' + task.title}
+                    onClick={() => { setCreating(false); setDeletingTask(null); setEditingId(task.id); }}>Edit</Button>
+                  <Button size="sm" variant="outline-danger" aria-label={'Delete ' + task.title}
+                    onClick={() => { setCreating(false); setEditingId(null); setDeletingTask(task); }}>Delete</Button>
+                </div></td>}
               </tr>;
             })}</tbody>
           </Table>
@@ -157,6 +169,8 @@ function TaskList({ user }) {
     {creating && canManage && <CreateTaskModal userId={user.id} onHide={() => setCreating(false)} onCreated={created} onCheckList={checkList} />}
     {editingId !== null && canManage && <EditTaskModal key={editingId} taskId={editingId} userId={user.id}
       onHide={() => setEditingId(null)} onSaved={edited} onCheckList={checkEditedList} />}
+    {deletingTask && canManage && <DeleteTaskModal key={deletingTask.id} task={deletingTask} userId={user.id}
+      onHide={() => setDeletingTask(null)} onDeleted={deleted} onCheckList={checkDeletedList} />}
   </>;
 }
 

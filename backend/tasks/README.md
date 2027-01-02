@@ -9,7 +9,49 @@ The task screen reads this endpoint with filters and cursor pagination.
 The Create task form is connected for Manager/Admin accounts. Status changes are
 connected through `PATCH /api/tasks/:taskId/status` and the row's Save control.
 Lookup and editing/reassignment are connected through `GET /api/tasks/:taskId`
-and `PATCH /api/tasks/:taskId`. Deletion is the next HTTP/screen integration step.
+and `PATCH /api/tasks/:taskId`. Confirmed deletion is connected through
+`DELETE /api/tasks/:taskId` and the row's Delete action.
+
+## Connected permanent task deletion
+
+`DELETE /api/tasks/:taskId` accepts empty JSON `{}` and reads only the route ID
+and authenticated cookie. It calls the existing `deleteTask` service and returns
+HTTP 200 `{ message: 'Task deleted.', taskId }` after COMMIT. Body/header claims
+about identity, roles or another task ID cannot change the target or permission.
+Only Manager/Admin accounts may delete. Their current profile/role is rechecked
+inside the transaction before task/assignment locks and deletion. Existing
+database foreign keys cascade to that task's assignments and comments.
+
+The existing JSON/Origin guard applies, plus a separate in-memory limit of 30
+attempts per IP per 15 minutes (429 with Retry-After). Invalid IDs return 400,
+missing/expired sessions 401, denied/currently inactive access 403, and missing
+or already removed tasks 404. Database failures roll back the transaction and
+produce safe 503 errors. A COMMIT/response failure can have an uncertain outcome.
+
+Manager/Admin rows show Delete. `DeleteTaskModal.jsx` displays the selected title
+and explains that task/assignment/comment removal is permanent. Opening or
+cancelling sends no DELETE; the user must click Delete permanently. The client
+checks/renews the session and compares its user ID with the confirmation owner,
+then sends one request. Normal closing and duplicate deletion are blocked while
+pending. DELETE is never automatically replayed, including after 401.
+
+Confirmed success closes the dialog and fetches page one with the latest filters.
+No browser task records are changed. Timeout/network/5xx/malformed results block
+resubmission and offer Check task list; closing an uncertain dialog also refreshes
+the list. A 404 refreshes without claiming a new successful deletion. Account/role
+changes discard the old confirmation and late UI callbacks. Aborting a timed-out
+HTTP request does not guarantee that its server transaction stopped.
+
+Automated checks use fake sessions/stores; the existing repository tests cover
+the bound deletion SQL and transaction handling. A live check still needs a
+Manager/Admin test account and a disposable task: confirm Cancel keeps it, then
+Delete permanently and reload to verify removal. Employee/HR must see no Delete
+control and their direct API attempts must receive 403. This integration does
+not create accounts, change roles, migrate the schema or read environment files.
+
+```sh
+node --test backend/test/api-task-deletion.test.cjs
+```
 
 ## Connected task lookup and editing
 
@@ -175,8 +217,8 @@ session restoration/renewal, then retries that GET once. A failed renewal offers
 sign-in; 400/403/429/503 and network errors are surfaced without automatic retry.
 Cancelling a list request does not cancel a shared refresh already in progress.
 
-Managers/admins can create and edit tasks using the connected forms. Authorized
-status controls save through the API; deletion is pending. Dashboard and navbar
+Managers/admins can create, edit and confirm deletion using the connected forms.
+Authorized status controls save through the API. Dashboard and navbar
 task summaries still use separate presentation records until their integration.
 
 ### Create task form and save outcomes
@@ -512,8 +554,8 @@ Deletion takes the same parent-task lock followed by assignment/employee locks
 used by other task mutations. It deletes only the locked task ID, then verifies
 that the task is no longer visible before COMMIT. Existing `ON DELETE CASCADE`
 foreign keys remove that task's assignments and comments in the same database
-transaction. This is permanent deletion, matching the demo's delete action.
-The API/frontend teammate should keep the existing delete-confirmation flow.
+transaction. This is permanent deletion. The connected Delete dialog requires
+explicit confirmation before calling the HTTP endpoint.
 
 Success is returned only after COMMIT. Missing/already-deleted tasks return
 `NOT_FOUND` (404); invalid IDs return `VALIDATION_ERROR` (400); unsupported roles,

@@ -12,8 +12,9 @@ Core task service methods, `GET /api/tasks`, `POST /api/tasks`, an eligible-assi
 endpoint, task-screen database listing, the Create task form and authorized status
 changes through `PATCH /api/tasks/:taskId/status` are implemented. Individual
 lookup and Manager/Admin editing/reassignment are also connected through
-`GET /api/tasks/:taskId` and `PATCH /api/tasks/:taskId`. Deletion HTTP/frontend
-integration is the next task step; see the task README.
+`GET /api/tasks/:taskId` and `PATCH /api/tasks/:taskId`. Confirmed permanent
+deletion is connected through `DELETE /api/tasks/:taskId`. These task flows have
+automated coverage; live Manager/Admin workflow checks still need prepared test accounts.
 
 Leave validation, permissions, calendar calculations, submission, review and reads are
 documented in [`leave/README.md`](leave/README.md). Submission checks active
@@ -40,8 +41,9 @@ database session state and current application access. Session refresh renews th
 token pair after the same access checks. Logout revokes the current session.
 Registration is connected through `POST /api/auth/register` and the React sign-up
 screen. Login, session checks, refresh and logout now have HTTP endpoints and
-React integration. Task listing, lookup, creation, editing, status and eligible-assignee
-HTTP endpoints are implemented. Task deletion, leave, room and other business APIs remain later steps. The task
+React integration. Task listing, lookup, creation, editing, status, deletion and
+eligible-assignee HTTP endpoints are implemented. Leave, room and other business
+APIs remain later steps. The task
 screen reads database records; other business screens and dashboard/notification
 summaries still use presentation data.
 

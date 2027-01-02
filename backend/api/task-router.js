@@ -49,13 +49,14 @@ function publicTaskResult(result) {
   catch (cause) { throw unavailable(cause); }
 }
 
-function createTaskRouter({ tasks, allowedOrigins = LOCAL_FRONTEND_ORIGINS, createLimit = 30, statusLimit = 60, editLimit = 30 } = {}) {
-  if (!tasks || ['listTasks', 'getTask', 'listTaskAssignees', 'createTask', 'updateTaskStatus', 'updateTask'].some(method => typeof tasks[method] !== 'function')) {
-    throw new TypeError('Task listing, lookup, assignee, creation, status and editing services are required.');
+function createTaskRouter({ tasks, allowedOrigins = LOCAL_FRONTEND_ORIGINS, createLimit = 30, statusLimit = 60, editLimit = 30, deleteLimit = 30 } = {}) {
+  if (!tasks || ['listTasks', 'getTask', 'listTaskAssignees', 'createTask', 'updateTaskStatus', 'updateTask', 'deleteTask'].some(method => typeof tasks[method] !== 'function')) {
+    throw new TypeError('All task services are required.');
   }
   if (!Number.isInteger(createLimit) || createLimit < 1) throw new TypeError('A positive task creation limit is required.');
   if (!Number.isInteger(statusLimit) || statusLimit < 1) throw new TypeError('A positive task status limit is required.');
   if (!Number.isInteger(editLimit) || editLimit < 1) throw new TypeError('A positive task editing limit is required.');
+  if (!Number.isInteger(deleteLimit) || deleteLimit < 1) throw new TypeError('A positive task deletion limit is required.');
   const browserJson = requireBrowserJson(allowedOrigins);
   const limiter = rateLimit({ limit: createLimit, windowMs: 15 * 60 * 1000, standardHeaders: true, legacyHeaders: false,
     handler(_req, _res, next) {
@@ -70,6 +71,11 @@ function createTaskRouter({ tasks, allowedOrigins = LOCAL_FRONTEND_ORIGINS, crea
   const editLimiter = rateLimit({ limit: editLimit, windowMs: 15 * 60 * 1000, standardHeaders: true, legacyHeaders: false,
     handler(_req, _res, next) {
       next(new AppError(ERROR_CODES.RATE_LIMITED, 'Too many task editing attempts. Please try again later.'));
+    },
+  });
+  const deleteLimiter = rateLimit({ limit: deleteLimit, windowMs: 15 * 60 * 1000, standardHeaders: true, legacyHeaders: false,
+    handler(_req, _res, next) {
+      next(new AppError(ERROR_CODES.RATE_LIMITED, 'Too many task deletion attempts. Please try again later.'));
     },
   });
   const router = express.Router();
@@ -87,6 +93,13 @@ function createTaskRouter({ tasks, allowedOrigins = LOCAL_FRONTEND_ORIGINS, crea
   router.patch('/tasks/:taskId', browserJson, editLimiter, async (req, res) => {
     const result = await tasks.updateTask(req.cookies?.[ACCESS_COOKIE], req.params.taskId, req.body);
     res.json(publicTaskResult(result));
+  });
+  router.delete('/tasks/:taskId', browserJson, deleteLimiter, async (req, res) => {
+    // The path and verified cookie determine the task/actor; body fields are ignored.
+    const result = await tasks.deleteTask(req.cookies?.[ACCESS_COOKIE], req.params.taskId);
+    if (!Number.isInteger(result?.taskId) || result.taskId < 1 || result.taskId > 2147483647
+      || String(result.taskId) !== req.params.taskId) throw unavailable(new Error('Invalid deletion result.'));
+    res.json({ message: 'Task deleted.', taskId: result.taskId });
   });
   router.get('/tasks/:taskId', async (req, res) => {
     res.json(publicTaskResult(await tasks.getTask(req.cookies?.[ACCESS_COOKIE], req.params.taskId)));

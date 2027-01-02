@@ -19,7 +19,8 @@ The Task Management screen now reads authenticated database tasks through
 loading, empty and error states. Manager/Admin accounts can also create and assign
 tasks using `CreateTaskModal.jsx` and the eligible-assignee API. `TaskStatusEditor.jsx`
 saves authorized status changes through the status PATCH endpoint. Managers/admins
-can edit/reassign through `EditTaskModal.jsx`; deletion is still pending. No local
+can edit/reassign through `EditTaskModal.jsx` and confirm permanent deletion through
+`DeleteTaskModal.jsx`. No local
 write simulation is used. Other business screens and
 dashboard/navbar task summaries still use presentation records. Keep confidential
 documents and sensitive employee data out of presentation state. Live account
@@ -66,6 +67,16 @@ pointer are sent. Saving blocks duplicates and closing. Success refetches page
 one with the latest filters. A 409 requires reloading current assignments, while
 an uncertain save offers Check task list without replaying the request. Closing
 or switching account/role discards stale lookup results and save callbacks.
+
+Manager/Admin rows offer Delete with a separate confirmation dialog naming the
+task and explaining that assignments/comments are removed permanently. Opening
+or cancelling does not send DELETE. Confirmation first checks the session/user,
+then sends one DELETE with empty JSON. Normal closing and duplicate submission
+are blocked until it finishes. Success refetches page one using the latest
+filters. DELETE is never replayed automatically. An uncertain outcome or 404
+requires checking the list; closing that dialog also refreshes. A 404 does not
+show a success toast. Old-account/role callbacks are ignored. Employee and HR
+accounts have no deletion control; the backend enforces the same restriction.
 
 ## State contract
 

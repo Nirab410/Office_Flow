@@ -80,12 +80,14 @@ export function createTaskApi({ client = createApiClient('/api'), authentication
     try {
       if (method === 'GET') return await client.get(path, { signal: controller.signal });
       if (method === 'PATCH') return await client.patch(path, body, { signal: controller.signal });
+      if (method === 'DELETE') return await client.delete(path, { body, signal: controller.signal });
       return await client.post(path, body, { signal: controller.signal });
     }
     catch (error) {
       if (timedOut && !signal?.aborted) {
         throw new ApiError(method === 'GET' ? 'Loading tasks took too long. Please try again.'
-          : 'Saving the task took too long. Check the task list before trying again.', { code: 'TIMEOUT' });
+          : method === 'DELETE' ? 'Deleting the task took too long. Check the task list before trying again.'
+            : 'Saving the task took too long. Check the task list before trying again.', { code: 'TIMEOUT' });
       }
       throw error;
     } finally {
@@ -155,6 +157,32 @@ export function createTaskApi({ client = createApiClient('/api'), authentication
       } catch (error) {
         const safe = error instanceof ApiError ? new ApiError(error.message, error)
           : new ApiError('The task edit could not be confirmed. Please check the task list.', { code: 'REQUEST_FAILED' });
+        safe.outcomeUnknown = sent && (safe.code === 'INVALID_RESPONSE'
+          || ![400, 401, 403, 404, 409, 413, 415, 422, 429].includes(safe.status));
+        throw safe;
+      }
+    },
+    async deleteTask(taskId, { expectedUserId } = {}) {
+      let sent = false;
+      try {
+        const user = await authentication.loadSession();
+        if (!user || (expectedUserId && user.id !== expectedUserId)) {
+          throw new ApiError('Your session has changed. Please sign in again.', { code: 'UNAUTHENTICATED', status: 401 });
+        }
+        if (!['manager', 'admin'].includes(user.role)) {
+          throw new ApiError('Your account cannot delete tasks.', { code: 'FORBIDDEN', status: 403 });
+        }
+        requireTaskId(taskId);
+        sent = true;
+        // Empty JSON uses the existing browser-write guard. No claimed identity is sent.
+        const result = await request('DELETE', '/tasks/' + taskId, {});
+        if (result?.taskId !== taskId || result.message !== 'Task deleted.') {
+          throw invalidResponse('We could not confirm the deletion. Please check the task list.');
+        }
+        return { taskId, message: 'Task deleted.' };
+      } catch (error) {
+        const safe = error instanceof ApiError ? new ApiError(error.message, error)
+          : new ApiError('The deletion could not be confirmed. Please check the task list.', { code: 'REQUEST_FAILED' });
         safe.outcomeUnknown = sent && (safe.code === 'INVALID_RESPONSE'
           || ![400, 401, 403, 404, 409, 413, 415, 422, 429].includes(safe.status));
         throw safe;

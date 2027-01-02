@@ -36,7 +36,7 @@ describe('server-backed task screen', () => {
     expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain('Database task 9');
     expect(taskApi.listTasks).toHaveBeenCalledWith(expect.objectContaining({ limit: 20 }), expect.objectContaining({ signal: expect.any(AbortSignal) }));
     expect(screen.getByRole('button', { name: 'Edit Database task 9' })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /Delete / })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Delete Database task 9' })).toBeInTheDocument();
   });
 
   it('renders multiple assignees, database labels and calendar dates with read-only statuses for HR', async () => {
