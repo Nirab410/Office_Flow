@@ -3,8 +3,47 @@
 The backend implements task input validation, internal permission checks, task
 creation with an initial assignment, filtered/paginated listing, individual
 lookup, status updates, editing with reassignment and deletion with related rows.
-The API teammate owns HTTP routes and cookies; the frontend still uses demo data.
-Core service methods are implemented; live workflow testing remains pending.
+`GET /api/tasks` is connected to these services using the authentication cookie.
+Other task HTTP operations and the frontend connection are subsequent steps. The
+task screen still uses presentation data; live workflow testing remains pending.
+
+## Connected HTTP endpoint: list tasks
+
+`GET /api/tasks` reads the `officeflow_access` HttpOnly cookie. Employees receive
+only tasks assigned to their verified user UUID; Admin, Manager and HR roles can
+list workspace tasks. The role/profile is rechecked inside the read transaction.
+Query parameters cannot supply an actor, role or broader visibility scope.
+
+Optional query fields are `search`, `status`, `priority`, `assigneeId`, `limit`
+(default 20, maximum 100) and `beforeId`. Screen labels such as `To Do` and `High`
+are accepted as well as database values. Invalid/repeated known fields return
+400 with field errors. Unknown query fields do not change visibility.
+
+Success is HTTP 200 with `{ tasks, pagination: { limit, hasMore, nextBeforeId } }`.
+Only public task/assignee fields are serialized. An account with no visible tasks
+gets an empty array and normal pagination. Missing, invalid, expired or revoked
+credentials return 401; inactive/unsupported accounts return 403. Dependency
+failures return safe errors, without tokens, database diagnostics or SQL details.
+Responses use the shared `Cache-Control: no-store` policy. GET does not rotate
+cookies or perform writes; session renewal remains `POST /api/auth/refresh`.
+
+`api/task-service.js` creates the existing service with a lazy task repository.
+The repository is constructed only after authentication, role checks and filter
+validation. It shares the database pool initialized/closed by authentication;
+startup and anonymous requests do not load `.env` or open database connections.
+
+Manual local check: keep both servers running, sign in at
+`http://localhost:5173/login`, then open `http://localhost:5173/api/tasks` in the
+same browser. Try `?status=To%20Do&priority=High&limit=10` for filters. Follow
+`nextBeforeId` only when `hasMore` is true, retaining the other filters. Signed-out
+or incognito requests should get JSON 401. If the access cookie expired, return to
+the app to renew the session before opening this raw API URL again.
+
+Automated HTTP checks use fake Auth/repositories, not live accounts or credentials:
+
+```sh
+node --test backend/test/api-task-listing.test.cjs
+```
 
 ## API teammate: create and assign a task
 

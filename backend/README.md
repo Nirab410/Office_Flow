@@ -8,8 +8,9 @@ Task validation, permissions, creation, reading, status updates, editing and del
 documented in [`tasks/README.md`](tasks/README.md). Task writes use transactions;
 reads apply current role/assignment restrictions in SQL with filters and bounded
 pagination. Editing supports atomic reassignment while preserving co-assignees.
-Core task service methods are implemented; HTTP/frontend integration and live
-workflow verification remain pending.
+Core task service methods and `GET /api/tasks` are implemented. The task screen,
+remaining task HTTP operations and live workflow verification are the following
+integration steps; see the task README for the current endpoint contract.
 
 Leave validation, permissions, calendar calculations, submission, review and reads are
 documented in [`leave/README.md`](leave/README.md). Submission checks active
@@ -36,8 +37,9 @@ database session state and current application access. Session refresh renews th
 token pair after the same access checks. Logout revokes the current session.
 Registration is connected through `POST /api/auth/register` and the React sign-up
 screen. Login, session checks, refresh and logout now have HTTP endpoints and
-React integration. Task, leave, room and other business APIs remain later steps;
-their current frontend screens still use presentation data.
+React integration. Task listing is available through `GET /api/tasks`. Other task
+operations, leave, room and other business APIs remain later steps; their current
+frontend screens still use presentation data.
 
 The previous custom password-hashing implementation has been removed. Application
 code must not hash passwords before sending them to Supabase or insert credentials
@@ -67,8 +69,8 @@ Open `http://127.0.0.1:3001/api/health`. A successful response is:
 ```
 
 This checks that the HTTP process responds. It does not query the database or verify
-Supabase Auth. Registration and login/session endpoints are available as described
-below; other business endpoints are not wired yet.
+Supabase Auth. Registration, login/session and task-list endpoints are available;
+other business endpoints are not wired yet.
 Stop the server with Ctrl+C. For automatic restart while editing backend code, use
 `npm --prefix backend run dev` instead of `start`.
 

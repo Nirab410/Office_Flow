@@ -184,6 +184,10 @@ test('the actual server entry point starts, serves health and exits cleanly on S
   const response = await fetch(address + '/api/health', { signal: AbortSignal.timeout(5000) });
   assert.equal(response.status, 200);
   assert.equal((await response.json()).service, 'officeflow-api');
+  // The real task route is mounted, but anonymous requests cannot load credentials.
+  const tasks = await fetch(address + '/api/tasks', { signal: AbortSignal.timeout(5000) });
+  assert.equal(tasks.status, 401);
+  assert.equal((await tasks.json()).error.code, 'UNAUTHENTICATED');
   child.kill('SIGTERM');
   assert.deepEqual(await ended, [0, null]);
 });
