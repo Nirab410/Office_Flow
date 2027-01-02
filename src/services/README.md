@@ -14,10 +14,69 @@ and once per minute in visible tabs. A 401 triggers one refresh attempt; request
 that change cookies are serialized within a tab. Logout failures stay visible for
 retry. No automatic login/logout retry occurs, and requests time out after 15 seconds.
 
-Business screens still use local presentation records until their feature APIs
-are integrated. They do not yet save tasks, leave, room bookings or other records
-to the shared database. Keep confidential documents and sensitive employee data
-out of this presentation state. Live account profiles are currently read only.
+The Task Management screen now reads authenticated database tasks through
+`taskApi.js` and `useTaskList.js`. It replaces browser demo task records with real
+loading, empty and error states. Manager/Admin accounts can also create and assign
+tasks using `CreateTaskModal.jsx` and the eligible-assignee API. `TaskStatusEditor.jsx`
+saves authorized status changes through the status PATCH endpoint. Managers/admins
+can edit/reassign through `EditTaskModal.jsx` and confirm permanent deletion through
+`DeleteTaskModal.jsx`. No local
+write simulation is used. Other business screens and
+dashboard/navbar task summaries still use presentation records. Keep confidential
+documents and sensitive employee data out of presentation state. Live account
+profiles are currently read only.
+
+Task filters are server-side and reset cursor pagination. Search waits 300 ms
+after typing. Every request is abortable and task GETs time out after 15 seconds.
+Late responses cannot replace a newer filter or account's rows. A 401 uses the
+shared Auth renewal queue and retries the GET once. Other errors stay visible
+with retry/sign-in actions; API failures do not load demo records. Page state and
+known assignee options reset when the signed-in identity or role changes.
+Assignee options come from viewed task pages; a full employee directory remains
+a separate integration step. Task dates remain calendar strings, shared tasks
+show all assignees, and counts refer to the current page only.
+
+The creation form fetches its own eligible employee options when opened, with
+debounced server-side name search and cursor-based Load more. Employee/HR users
+cannot open it. The session is checked/renewed before POST and compared with the
+form's user ID. Only title, description, assigneeId, priority and dueDate are sent.
+Dates use the Dhaka office day. Duplicate saves and normal closing while saving
+are blocked. Confirmed creation resets filters and refetches the first task page.
+POST is never automatically replayed. An uncertain network/timeout/server result
+disables resubmission and offers Check task list to refresh before trying again.
+No task or credential data is stored in browser storage by this flow.
+
+Assigned employees can save To Do/In Progress/Completed statuses on non-cancelled
+tasks. Managers/admins can additionally cancel/reopen tasks; HR sees badges only.
+Before PATCH, authentication is checked/renewed and the account identity is
+compared with the row's owner. Only `{ status }` is sent. Saving blocks repeated
+submission and never replays PATCH, including after 401. On success the latest
+filters are retained and the first page is fetched again, even if a different
+filter read was already pending. Timeout/network/server/malformed results offer
+Check task list before resubmission. Late outcomes cannot affect another
+account's UI. Server-side locks and fresh role/assignment checks enforce access.
+
+Editing opens an abortable single-task GET before showing the latest details.
+`TaskFormModal.jsx` shares fields/validation between Create and Edit. Current
+assignees remain available beyond the directory's current page/search; the server
+rechecks their eligibility. Shared tasks have an explicit replacement choice,
+and no pointer plus an already assigned target keeps all assignments. Existing
+overdue dates can be retained; a different past date is rejected. Before PATCH,
+the session/user is checked, and only task fields plus an optional replacement
+pointer are sent. Saving blocks duplicates and closing. Success refetches page
+one with the latest filters. A 409 requires reloading current assignments, while
+an uncertain save offers Check task list without replaying the request. Closing
+or switching account/role discards stale lookup results and save callbacks.
+
+Manager/Admin rows offer Delete with a separate confirmation dialog naming the
+task and explaining that assignments/comments are removed permanently. Opening
+or cancelling does not send DELETE. Confirmation first checks the session/user,
+then sends one DELETE with empty JSON. Normal closing and duplicate submission
+are blocked until it finishes. Success refetches page one using the latest
+filters. DELETE is never replayed automatically. An uncertain outcome or 404
+requires checking the list; closing that dialog also refreshes. A 404 does not
+show a success toast. Old-account/role callbacks are ignored. Employee and HR
+accounts have no deletion control; the backend enforces the same restriction.
 
 ## State contract
 

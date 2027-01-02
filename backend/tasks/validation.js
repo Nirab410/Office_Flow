@@ -128,4 +128,24 @@ function validateTaskListInput(input = {}) {
   return { search, status, priority, assigneeId, beforeId, limit };
 }
 
-module.exports = { validateTaskInput, validateTaskEditInput, validateTaskStatusInput, validateTaskId, validateTaskListInput };
+function validateTaskAssigneeListInput(input = {}) {
+  requireObject(input);
+  const fieldErrors = {};
+  let search;
+  let limit;
+  try {
+    ({ search, limit } = validateTaskListInput({ search: input.search, limit: input.limit === undefined ? 50 : input.limit }));
+  } catch (error) {
+    if (!(error instanceof AppError) || error.code !== ERROR_CODES.VALIDATION_ERROR) throw error;
+    Object.assign(fieldErrors, error.fieldErrors);
+  }
+  let afterId = null;
+  if (input.afterId !== undefined) {
+    afterId = typeof input.afterId === 'string' ? input.afterId.toLowerCase() : '';
+    if (afterId.length !== 36 || !UUID_PATTERN.test(afterId)) fieldErrors.afterId = 'Enter a valid team member cursor.';
+  }
+  failIfInvalid(fieldErrors);
+  return { search, limit, afterId };
+}
+
+module.exports = { validateTaskInput, validateTaskEditInput, validateTaskStatusInput, validateTaskId, validateTaskListInput, validateTaskAssigneeListInput };

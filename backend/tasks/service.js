@@ -1,6 +1,6 @@
 const { AppError, ERROR_CODES } = require('../lib/app-error');
 const { toPublicUser } = require('../auth/public-user');
-const { validateTaskInput, validateTaskEditInput, validateTaskListInput, validateTaskId, validateTaskStatusInput } = require('./validation');
+const { validateTaskInput, validateTaskEditInput, validateTaskListInput, validateTaskId, validateTaskStatusInput, validateTaskAssigneeListInput } = require('./validation');
 const { assertCanManageTasks, assertCanReadTask, assertCanRequestTaskStatusChange, assertCanUpdateTaskStatus, getTaskReadScope } = require('./permissions');
 const { toPublicTask } = require('./public-task');
 
@@ -57,6 +57,37 @@ function createTaskService({ sessions, tasks, now = Date.now } = {}) {
     const task = toPublicTask(record);
     assertCanReadTask(actor, { assigneeIds: task.assignees.map(({ id }) => id) });
     return task;
+  }
+
+  async function listTaskAssignees(accessToken, input = {}) {
+    try {
+      const verified = await sessions.verifySession(accessToken);
+      assertCanManageTasks(verified?.user);
+      const filters = validateTaskAssigneeListInput(input);
+      return await tasks.withTransaction(async store => {
+        const actor = await lockCurrentActor(store, verified.user);
+        assertCanManageTasks(actor);
+        const records = await store.listTaskAssignees({ filters });
+        if (!Array.isArray(records) || records.length > filters.limit + 1) throw new Error('Invalid assignee page.');
+        let previousId = filters.afterId;
+        const people = records.map(record => {
+          const id = record?.id;
+          if (typeof id !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(id)
+            || (previousId !== null && id <= previousId)) throw new Error('Invalid assignee ordering.');
+          try { requireActiveAssignee(record, id); }
+          catch (cause) { throw new Error('Invalid assignee eligibility.', { cause }); }
+          previousId = id;
+          return { id, name: record.name };
+        });
+        const hasMore = people.length > filters.limit;
+        const page = people.slice(0, filters.limit);
+        return { assignees: page, pagination: { limit: filters.limit, hasMore,
+          nextAfterId: hasMore ? page.at(-1).id : null } };
+      });
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw unavailable(error);
+    }
   }
 
   async function createTask(accessToken, input) {
@@ -255,7 +286,7 @@ function createTaskService({ sessions, tasks, now = Date.now } = {}) {
     }
   }
 
-  return { createTask, listTasks, getTask, updateTaskStatus, updateTask, deleteTask };
+  return { createTask, listTasks, getTask, updateTaskStatus, updateTask, deleteTask, listTaskAssignees };
 }
 
 module.exports = { createTaskService };

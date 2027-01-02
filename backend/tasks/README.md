@@ -3,8 +3,297 @@
 The backend implements task input validation, internal permission checks, task
 creation with an initial assignment, filtered/paginated listing, individual
 lookup, status updates, editing with reassignment and deletion with related rows.
-The API teammate owns HTTP routes and cookies; the frontend still uses demo data.
-Core service methods are implemented; live workflow testing remains pending.
+`GET /api/tasks` is connected to these services using the authentication cookie.
+The task screen reads this endpoint with filters and cursor pagination.
+`POST /api/tasks` and `GET /api/tasks/assignees` now support creation/assignment.
+The Create task form is connected for Manager/Admin accounts. Status changes are
+connected through `PATCH /api/tasks/:taskId/status` and the row's Save control.
+Lookup and editing/reassignment are connected through `GET /api/tasks/:taskId`
+and `PATCH /api/tasks/:taskId`. Confirmed deletion is connected through
+`DELETE /api/tasks/:taskId` and the row's Delete action.
+
+## Connected permanent task deletion
+
+`DELETE /api/tasks/:taskId` accepts empty JSON `{}` and reads only the route ID
+and authenticated cookie. It calls the existing `deleteTask` service and returns
+HTTP 200 `{ message: 'Task deleted.', taskId }` after COMMIT. Body/header claims
+about identity, roles or another task ID cannot change the target or permission.
+Only Manager/Admin accounts may delete. Their current profile/role is rechecked
+inside the transaction before task/assignment locks and deletion. Existing
+database foreign keys cascade to that task's assignments and comments.
+
+The existing JSON/Origin guard applies, plus a separate in-memory limit of 30
+attempts per IP per 15 minutes (429 with Retry-After). Invalid IDs return 400,
+missing/expired sessions 401, denied/currently inactive access 403, and missing
+or already removed tasks 404. Database failures roll back the transaction and
+produce safe 503 errors. A COMMIT/response failure can have an uncertain outcome.
+
+Manager/Admin rows show Delete. `DeleteTaskModal.jsx` displays the selected title
+and explains that task/assignment/comment removal is permanent. Opening or
+cancelling sends no DELETE; the user must click Delete permanently. The client
+checks/renews the session and compares its user ID with the confirmation owner,
+then sends one request. Normal closing and duplicate deletion are blocked while
+pending. DELETE is never automatically replayed, including after 401.
+
+Confirmed success closes the dialog and fetches page one with the latest filters.
+No browser task records are changed. Timeout/network/5xx/malformed results block
+resubmission and offer Check task list; closing an uncertain dialog also refreshes
+the list. A 404 refreshes without claiming a new successful deletion. Account/role
+changes discard the old confirmation and late UI callbacks. Aborting a timed-out
+HTTP request does not guarantee that its server transaction stopped.
+
+Automated checks use fake sessions/stores; the existing repository tests cover
+the bound deletion SQL and transaction handling. A live check still needs a
+Manager/Admin test account and a disposable task: confirm Cancel keeps it, then
+Delete permanently and reload to verify removal. Employee/HR must see no Delete
+control and their direct API attempts must receive 403. This integration does
+not create accounts, change roles, migrate the schema or read environment files.
+
+```sh
+node --test backend/test/api-task-deletion.test.cjs
+```
+
+## Connected task lookup and editing
+
+`GET /api/tasks/:taskId` returns HTTP 200 `{ task }` using the same verified-cookie
+and database role/assignment scope as listing. Employees can read assigned tasks;
+Manager/Admin/HR can read workspace tasks. Missing and out-of-scope tasks return
+the same 404. The literal `/tasks/assignees` route is registered before this
+parameter route. Responses expose only the shared public-task allowlist.
+
+`PATCH /api/tasks/:taskId` accepts the complete JSON form `{ title, description,
+assigneeId, priority, dueDate }` and optional `replaceAssigneeId`. It calls the
+existing transactional editing service and returns HTTP 200 `{ task }` after
+COMMIT. Only Manager/Admin accounts can edit; Employee and HR requests are denied
+even if the body claims a management role. The server rechecks the current actor,
+task and target assignee under locks. Status, creator, start date and audit data
+are preserved. Missing tasks return 404; invalid fields or ineligible assignees
+return 400; stale/ambiguous replacement choices return 409; authentication/access
+errors return 401/403; dependency failures return safe 503.
+
+Editing uses the existing JSON/Origin guard and a separate in-memory limiter of
+30 attempts per IP per 15 minutes (429 with Retry-After). Details and assignment
+changes roll back together. COMMIT failures can have an uncertain outcome, so a
+failed PATCH is never automatically replayed.
+
+Managers/admins open Edit from a task row. `EditTaskModal.jsx` loads the latest
+task with an abortable GET before mounting `TaskFormModal.jsx`, whose fields and
+validation are shared with creation. The directory still loads only while the
+form is open. Existing assignees remain selectable even if outside the current
+directory page/search; their eligibility is checked by the server on save.
+
+For a shared task, retaining a current assignee with no replacement pointer keeps
+all assignments. Selecting someone new requires choosing the specific existing
+assignee to replace; other co-assignees remain. A single-assignee task uses the
+service's normal replacement behavior. An existing overdue date can be kept;
+a new date must be today or later in Dhaka. The locked server task supplies the
+authoritative date/start-date checks.
+
+The session is checked/renewed and compared with the form's user ID before PATCH.
+Saving blocks duplicate submissions and normal closing. Confirmed success closes
+the modal and fetches page one using the latest filters. A 409 requires Reload
+task to fetch/review assignments before another save. An uncertain network,
+timeout, server or malformed response disables saving and offers Check task list.
+Closed lookup responses and old-account callbacks are ignored. There is no
+client version check: a later permitted edit can overwrite earlier detail edits.
+
+Automated HTTP and React checks use fake sessions/stores. Live editing still
+needs a Manager/Admin account and an active onboarded assignee. Manual check:
+edit a title and priority, Save changes, then reload to confirm persistence.
+Reassign to a prepared employee and verify visibility with both accounts.
+For shared work, verify the untouched co-assignee remains. No schema, environment
+or automatic role changes are required by this integration.
+
+```sh
+node --test backend/test/api-task-editing.test.cjs
+```
+
+## Connected status changes
+
+`PATCH /api/tasks/:taskId/status` accepts JSON `{ status }`, uses the authenticated
+cookie and existing `updateTaskStatus` transaction, and returns HTTP 200 `{ task }`
+after COMMIT. Only status is changed; claimed roles, assignments and other task
+fields cannot change authorization or task details. Missing/hidden tasks return
+404, invalid IDs/status return 400, expired credentials return 401, denied
+actions return 403, and dependency failures return safe 503.
+
+Employees can move assigned tasks between To Do, In Progress and Completed,
+including reopening completed work. They cannot cancel work or modify cancelled
+tasks. Managers/admins can also cancel/reopen workspace tasks. HR is read only.
+The current database role, assignments and stored status are rechecked under
+transaction locks. Repeating an allowed current status performs no UPDATE.
+
+The route uses the same JSON/Origin guard as creation, with a separate in-memory
+limit of 60 attempts per IP per 15 minutes (429 plus Retry-After). The frontend
+checks/renews the session before PATCH and checks that the identity still matches
+the row. It sends only `{ status }`, blocks duplicate saves, and never retries a
+PATCH automatically. A confirmed save reloads page one with the latest filters;
+a task may leave that filtered list. Late reads cannot overwrite this refresh.
+
+Timeout/network/5xx/malformed results after sending have an uncertain outcome.
+Check task list fetches the database state before another attempt. If the row
+disappeared during saving, an uncertain result is still shown above the table.
+Account/role changes discard the old owner's UI callbacks. No browser task
+records are written. Existing transaction locks serialize concurrent changes;
+there is no client-supplied version check, so a later allowed change may win.
+
+Manual check requires a real assigned task: sign in as its employee, choose In
+Progress and Save, reload, then choose Completed and Save. Verify the saved status
+after reload. HR should see badges; a Manager/Admin test account can additionally
+test cancellation and reopening. These live account checks remain pending until
+the database teammate supplies the accounts/task. Automated checks use fake
+sessions/stores, including permissions, rollback and HTTP errors.
+
+```sh
+node --test backend/test/api-task-status.test.cjs
+```
+
+## Connected creation and eligible team members
+
+Only verified Manager/Admin users can call these endpoints. Both recheck the
+current application profile and role inside a transaction. Employee and HR
+accounts receive 403, including when request fields claim a management role.
+
+`POST /api/tasks` accepts UTF-8 JSON `{ title, description, assigneeId, priority,
+dueDate }`. It uses the existing transactional creation service and returns
+HTTP 201 `{ task }` after COMMIT. The initial status is `pending`, creator and
+assigning user come from the verified manager, and the internal employee ID is
+resolved from the selected user UUID. Caller-supplied identity/status/audit
+fields do not control these values. Session cookies are not changed.
+
+JSON and the existing explicit Origin allowlist are required for this write.
+The local in-memory limiter allows 30 attempts per IP per 15 minutes and returns
+429 with Retry-After when exceeded. Missing/expired credentials return 401,
+insufficient/currently inactive access returns 403, form or assignee eligibility
+errors return 400 with field errors, and dependency failures return safe 503.
+Task/assignment failures roll back together. A failure during COMMIT can leave
+the outcome unknown; clients must not automatically retry the POST and should
+check the task list before resubmitting. Idempotency keys are not implemented.
+
+`GET /api/tasks/assignees` returns active accounts that have an active linked
+employee record and a supported role. It exposes only `{ id, name }`, excluding
+email, phone, internal employee IDs, employee codes and other private fields.
+Optional filters are literal name `search` (at most 200 Unicode characters),
+`limit` (default 50, maximum 100) and `afterId` (the returned UUID cursor).
+Results are ordered by user UUID ascending. The shape is `{ assignees,
+pagination: { limit, hasMore, nextAfterId } }`. Retain search/limit when following
+the cursor; an empty eligible list is valid. The selected assignee is locked and
+rechecked on creation because eligibility may change after listing.
+
+Signup creates an application account with the Employee role; it does not create
+an employee record or make the account a manager. A successful live creation
+check therefore needs a Manager/Admin test account and at least one active,
+onboarded team member, set up by the database teammate. The current Employee
+account can verify that the assignment directory is denied at
+`http://localhost:5173/api/tasks/assignees` while ordinary task listing still works.
+No schema migration, credential change or automatic role change is part of this
+checkpoint. HR remains read only. Employees can update eligible assigned-task
+statuses; Manager/Admin screens can open the connected creation form.
+
+```sh
+node --test backend/test/api-task-creation.test.cjs
+```
+
+## Connected task screen
+
+`/tasks` uses `src/services/taskApi.js` and `useTaskList.js`. It does not read,
+write or merge `officeflow:tasks` in localStorage. API errors never fall back to
+seed tasks. The UI maps all four database statuses/priorities to readable labels,
+shows every assignee on shared tasks, handles unassigned work and preserves
+calendar dates without timezone conversion.
+
+Search is debounced by 300 ms; filters run on the server and reset to the first
+page. Next/previous navigation uses a history of returned `beforeId` cursors and
+fetches each page afresh. Counts describe the displayed page, not a global total.
+Refresh/retry returns to the first page with the same filters. The assignee
+dropdown contains people observed in authorized pages, not a full employee
+directory; free-text search can still find any visible task/assignee by name.
+
+Changing filters clears old rows immediately and aborts obsolete reads. Late
+responses are ignored. An account or role change remounts the list and clears
+rows, cursors and known assignees. No task data is persisted in browser storage.
+Each task GET has a 15-second timeout. A 401 reuses the existing serialized Auth
+session restoration/renewal, then retries that GET once. A failed renewal offers
+sign-in; 400/403/429/503 and network errors are surfaced without automatic retry.
+Cancelling a list request does not cancel a shared refresh already in progress.
+
+Managers/admins can create, edit and confirm deletion using the connected forms.
+Authorized status controls save through the API. Dashboard and navbar
+task summaries still use separate presentation records until their integration.
+
+### Create task form and save outcomes
+
+`CreateTaskModal.jsx` opens only for Manager/Admin accounts. `useTaskAssignees.js`
+loads eligible names from `/api/tasks/assignees` on opening, with debounced name
+search and a Load more button using UUID cursors. It never uses the browser's
+demo roster. Stale picker reads are aborted/ignored; closing or changing the
+account/role discards the form. Empty directories show team member setup guidance.
+
+The form validates title/description lengths, a selected loaded assignee,
+priority and due date. `officeDate.js` uses the same Dhaka calendar as the backend;
+the backend remains authoritative and rechecks eligibility/dates on submission.
+Before POST, `taskApi.createTask` checks/renews the session, verifies that the
+manager identity still matches the open form, then sends only the five task fields.
+Neither creator identity, status nor internal employee IDs are sent.
+
+Saving blocks duplicate submission and normal modal closing. No POST is retried
+automatically, including on 401. On confirmed success, the form closes, filters
+reset, the first task page is fetched again and a success toast appears. No record
+is written to localStorage. Late success cannot update a different account's UI.
+
+Known validation/permission failures show safe errors and preserve the form.
+Network/timeouts/5xx or malformed success responses after sending POST have an
+uncertain outcome: submission stays disabled and Check task list closes the form
+and reloads the server list. It does not resubmit. Preflight failures occur before
+POST and are not marked as a potentially saved task. Requests time out after
+15 seconds; cancellation of read requests does not cancel a shared Auth renewal.
+
+Manager/Admin manual check: open `/tasks`, create a future-dated task for an
+eligible team member, confirm its pending status in the refreshed list, then
+reload the page. The assigned employee should see that task after signing in.
+Live success still requires the test accounts/onboarding described above.
+
+Manual local check: sign in, open `http://localhost:5173/tasks`, compare its rows
+with `http://localhost:5173/api/tasks`, refresh and try filters. An account with
+no assigned/visible tasks should see the empty-state message, not demo records.
+
+## Connected HTTP endpoint: list tasks
+
+`GET /api/tasks` reads the `officeflow_access` HttpOnly cookie. Employees receive
+only tasks assigned to their verified user UUID; Admin, Manager and HR roles can
+list workspace tasks. The role/profile is rechecked inside the read transaction.
+Query parameters cannot supply an actor, role or broader visibility scope.
+
+Optional query fields are `search`, `status`, `priority`, `assigneeId`, `limit`
+(default 20, maximum 100) and `beforeId`. Screen labels such as `To Do` and `High`
+are accepted as well as database values. Invalid/repeated known fields return
+400 with field errors. Unknown query fields do not change visibility.
+
+Success is HTTP 200 with `{ tasks, pagination: { limit, hasMore, nextBeforeId } }`.
+Only public task/assignee fields are serialized. An account with no visible tasks
+gets an empty array and normal pagination. Missing, invalid, expired or revoked
+credentials return 401; inactive/unsupported accounts return 403. Dependency
+failures return safe errors, without tokens, database diagnostics or SQL details.
+Responses use the shared `Cache-Control: no-store` policy. GET does not rotate
+cookies or perform writes; session renewal remains `POST /api/auth/refresh`.
+
+`api/task-service.js` creates the existing service with a lazy task repository.
+The repository is constructed only after authentication, role checks and filter
+validation. It shares the database pool initialized/closed by authentication;
+startup and anonymous requests do not load `.env` or open database connections.
+
+Manual local check: keep both servers running, sign in at
+`http://localhost:5173/login`, then open `http://localhost:5173/api/tasks` in the
+same browser. Try `?status=To%20Do&priority=High&limit=10` for filters. Follow
+`nextBeforeId` only when `hasMore` is true, retaining the other filters. Signed-out
+or incognito requests should get JSON 401. If the access cookie expired, return to
+the app to renew the session before opening this raw API URL again.
+
+Automated HTTP checks use fake Auth/repositories, not live accounts or credentials:
+
+```sh
+node --test backend/test/api-task-listing.test.cjs
+```
 
 ## API teammate: create and assign a task
 
@@ -232,9 +521,9 @@ Reassignment preserves other users' assignments:
 
 An ambiguous replacement or a `replaceAssigneeId` that is no longer assigned
 produces `CONFLICT` (409). Refresh the task/assignment choices before submitting
-again. No task details or assignment rows are changed on this error. The current
-single-assignee demo form needs no extra field for ordinary single-assignee tasks;
-a shared-task interface must provide the explicit replacement choice when needed.
+again. No task details or assignment rows are changed on this error. The connected
+editing form provides the explicit replacement choice for shared tasks; ordinary
+single-assignee tasks use the existing implicit replacement behavior.
 
 The service updates only title, description, priority, due date and the database
 update timestamp, removes only the selected old assignment, and creates any new
@@ -265,8 +554,8 @@ Deletion takes the same parent-task lock followed by assignment/employee locks
 used by other task mutations. It deletes only the locked task ID, then verifies
 that the task is no longer visible before COMMIT. Existing `ON DELETE CASCADE`
 foreign keys remove that task's assignments and comments in the same database
-transaction. This is permanent deletion, matching the demo's delete action.
-The API/frontend teammate should keep the existing delete-confirmation flow.
+transaction. This is permanent deletion. The connected Delete dialog requires
+explicit confirmation before calling the HTTP endpoint.
 
 Success is returned only after COMMIT. Missing/already-deleted tasks return
 `NOT_FOUND` (404); invalid IDs return `VALIDATION_ERROR` (400); unsupported roles,
