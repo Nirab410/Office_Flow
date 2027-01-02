@@ -7,6 +7,8 @@ const { createTaskApiService } = require('./api/task-service');
 const { createTaskRouter } = require('./api/task-router');
 const { createLeaveApiService } = require('./api/leave-service');
 const { createLeaveRouter } = require('./api/leave-router');
+const { createRoomApiService } = require('./api/room-service');
+const { createRoomRouter } = require('./api/room-router');
 
 function parseApiPort(value) {
   if (value === undefined) return 3001;
@@ -32,6 +34,7 @@ function main() {
     apiRouter.use(createSessionRouter({ authentication }));
     apiRouter.use(createTaskRouter({ tasks: createTaskApiService({ sessions: authentication }) }));
     apiRouter.use(createLeaveRouter({ leaves: createLeaveApiService({ sessions: authentication }) }));
+    apiRouter.use(createRoomRouter({ rooms: createRoomApiService({ sessions: authentication }) }));
     server = createApp({ apiRouter }).listen(port, '127.0.0.1');
   } catch {
     console.error('Unable to start OfficeFlow API. Check the local server configuration.');

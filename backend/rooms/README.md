@@ -3,9 +3,111 @@
 This checkpoint implements booking/room form validation, office-clock and interval
 helpers, internal permission rules, transactional booking creation/cancellation
 and shared reservation reads, plus room listing/lookup/creation/editing. Core
-services for the current screen are implemented; API routes and frontend integration
-remain pending. The React screen still uses demo data. Pure helpers alone cannot authenticate/save a booking;
-use the service below for verified identity and database conflict prevention.
+services are connected to HTTP routes and the Meeting Rooms screen. The screen
+uses database records instead of demo storage. All writes use verified identity
+and the existing transaction/conflict rules. Dedicated live account checks remain pending.
+
+## Connected HTTP API
+
+`createRoomApiService` shares the authentication service's cached pool and creates
+the repository only after session/role/input checks. Importing the router or
+receiving an anonymous request does not load credentials. Authentication remains
+the owner of the pool's shutdown lifecycle.
+
+All endpoints read the `officeflow_access` HttpOnly cookie. Current database
+roles, active access, booking ownership and maintenance/conflicts are checked in
+the existing business service; body/query claims cannot override them.
+
+| Method/path | Response | Access |
+| --- | --- | --- |
+| `GET /api/rooms` | 200 `{ rooms, pagination }` | All supported active roles |
+| `GET /api/rooms/:roomId` | 200 `{ room }` | All supported active roles |
+| `POST /api/rooms` | 201 `{ room }` | Manager/Admin |
+| `PATCH /api/rooms/:roomId` | 200 `{ room }` | Manager/Admin |
+| `GET /api/room-bookings` | 200 `{ bookings, pagination }` | Shared schedule for all supported active roles |
+| `GET /api/room-bookings/:bookingId` | 200 `{ booking }` | All supported active roles |
+| `POST /api/room-bookings` | 201 `{ booking }` | All supported active roles, as themselves |
+| `PATCH /api/room-bookings/:bookingId/cancel` | 200 `{ booking }` | Organizer or Manager/Admin |
+
+Room and booking input/filter shapes are documented below. Cancellation sends
+empty JSON `{}`; it accepts no editable fields. Every write uses the explicit
+JSON/Origin guard. Separate in-memory limits apply per IP per 15 minutes: 30
+booking attempts, 60 cancellations, and 30 combined room create/edit attempts.
+Limits return 429 plus Retry-After. Validation/access/conflict/dependency failures
+retain the existing safe 400/401/403/404/409/503 shapes. Public DTOs exclude raw
+columns and provider/session data, and response caching is disabled.
+
+## Connected Meeting Rooms screen
+
+`MeetingRooms.jsx` uses `roomApi.js` and `useRoomData.js`. It reads no demo room or
+booking collections, performs no simulated mutations, and persists no room,
+booking or credential records to browser storage. The room catalog and shared
+reservation schedule load independently, with real loading/empty/error states.
+One failed read does not hide the other. A missing employee onboarding row does
+not prevent a supported active account from booking: organizer identity uses
+`app_users`, unlike leave applications.
+
+Catalog status filters and ascending room-ID pages run on the server. Reservation
+period/status/room filters use chronological date/full-time/ID cursors. Previous
+pages are fetched afresh; counts describe only the displayed page. Room filter
+choices are accumulated from viewed room/reservation pages, while All rooms
+leaves the server's room filter unset. Upcoming/Past use the server's Dhaka clock.
+All dates removes only the period filter; choose Cancelled explicitly to inspect
+cancelled history. Stored seconds/microseconds and the 24:00 endpoint remain
+visible. Removed rooms/organizers and null legacy statuses show unavailable
+fallbacks. Availability means the maintenance flag, not an empty time slot.
+
+The booking form fetches its own available-room pages (50 at a time with Load
+more), without using the current catalog page as a complete room directory. It
+validates the minute-resolution Dhaka date/time interval and purpose; the server
+rechecks availability/overlap after acquiring the room lock. Creation sends only
+`roomId, date, startTime, endTime, purpose`. Success refreshes the catalog and
+resets the schedule to its initial upcoming/non-cancelled page.
+
+Managers/admins can add rooms and edit a freshly fetched room. Full validated
+fields are sent; IDs, timestamps, raw availability flags and roles are excluded.
+Creation/editing refetches catalog page one with All availability and refreshes
+the schedule so renames are reflected. A new room can be on a later ascending
+catalog page when there are more than 20 rooms. Maintenance keeps existing
+reservations and blocks future booking attempts.
+
+Cancellation requires confirmation. Employee/HR see controls only on their own
+non-cancelled reservations; Manager/Admin may also cancel other organizers' and
+roomless history. The refreshed schedule removes cancelled rows from its default
+view, while Cancelled history retains them. No hard deletion is performed.
+
+GETs have a 15-second timeout and one shared Auth renewal/retry on 401. Writes
+check/renew the session and compare the dialog's user identity before sending;
+POST/PATCH are never replayed automatically. A saved response must match the
+requested identity/status/fields before success is reported. Duplicate saves and
+normal closing are blocked while pending. Known field/conflict errors preserve
+forms for correction. Network/timeout/5xx/malformed responses after sending can
+have committed: saving stays disabled, and Refresh rooms and reservations or
+closing fetches current data before a new attempt. Stale cancellation 404/409
+and missing edit targets require refresh. Aborting HTTP does not guarantee that
+the server transaction stopped.
+
+Old filter/account reads are aborted/ignored; account/role changes reset pages,
+known room choices and dialogs. Late write callbacks cannot update another
+account's UI. Other screens and dashboard/navbar summaries still use their
+separate presentation records. There is no real-time reservation subscription.
+
+Manual local check (still pending): sign in and open `/rooms`. Use a configured
+available room, create a short future booking and reload to confirm persistence.
+Try overlapping times (409) and an adjacent interval (allowed). Cancel your own
+booking, inspect Cancelled history and confirm the freed slot can be booked.
+With a Manager/Admin test account, add/edit a room, test a duplicate name, switch
+to Maintenance and verify existing reservations remain while new bookings fail.
+Employee/HR should have no room-management controls. Use disposable test data.
+
+Automated HTTP/UI checks use fake sessions/transactional stores; existing core
+tests cover SQL, locking, exact time precision and concurrent conflict handling.
+No environment files, schema, roles or live room/booking records are changed by
+this integration's tests.
+
+```sh
+node --test backend/test/api-rooms.test.cjs
+```
 
 ## API teammate: create a booking
 
@@ -171,8 +273,8 @@ Repeating cancellation is idempotent after permission checks: return the cancell
 record without another UPDATE. A lost COMMIT reply remains uncertain, but a later
 authorized retry cannot repeat the status change. Database failures/inconsistent
 final reads roll back the update. No hard deletion or room-availability change is
-performed. API routes, live workflow testing and frontend state integration are
-still pending.
+performed. API routes/frontend state integration are connected; dedicated live
+workflow testing remains pending.
 
 ## API teammate: room cards and room management
 
@@ -417,12 +519,12 @@ Schema metadata was inspected read-only on 2026-12-13:
 
 The existing schema has no inspected overlap exclusion constraint. The separate
 date/time fields carry no timezone, so new reservations will use the explicit
-Dhaka office-time convention. API/frontend integration must use that same zone;
-the current demo uses the browser's local clock. This checkpoint does not change
+Dhaka office-time convention. The connected frontend uses that same explicit
+zone for new forms and preserves stored time strings. This integration does not change
 existing records or infer the intended timezone of older reservations.
 
-Core booking and room service methods are implemented. API/frontend integration
-and dedicated live workflow verification remain pending. No schema changes or
+Core booking/room services, HTTP endpoints and frontend integration are implemented.
+Dedicated live workflow verification remains pending. No schema changes or
 new dependencies were needed.
 
 Run `npm --prefix backend test` from the repository root. Tests cover role and
@@ -444,7 +546,7 @@ configured schema in a read-only transaction on 2026-12-13. This validates query
 planning without executing application reads/writes. No live bookings/accounts
 were read or changed by the verification. Simulated concurrency tests and query
 planning do not replace live workflow testing with dedicated authenticated users;
-that testing and HTTP/frontend integration remain pending.
+that live testing remains pending. HTTP/frontend integration has since been connected.
 
 References: [PostgreSQL date/time types](https://www.postgresql.org/docs/current/datatype-datetime.html),
 [transaction lock ordering](https://www.postgresql.org/docs/current/explicit-locking.html#LOCKING-DEADLOCKS),
