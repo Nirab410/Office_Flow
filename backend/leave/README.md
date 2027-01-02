@@ -2,8 +2,166 @@
 
 The backend implements validation, internal permissions, calendar calculations
 and transactional submission/approval/rejection, scoped request reads and yearly
-balance summaries. API routes and frontend integration remain pending. The
-frontend still uses demo data.
+balance summaries. `GET /api/leaves` and `GET /api/leaves/balances` and the Leave
+screen now read database records. `POST /api/leaves` and the Apply for leave form
+submit real applications. `PATCH /api/leaves/:leaveId/review` and confirmation
+dialogs connect approval/rejection to the existing transaction. No local write
+simulation remains on this screen. Live checks need prepared accounts.
+
+## Connected HTTP reads and screen
+
+`createLeaveApiService` composes the existing service/repository using the same
+cached pool owned by authentication. The repository is created lazily after
+session/role/input checks; importing the router or anonymous requests do not load
+credentials. Shutdown remains owned by the authentication pool lifecycle.
+
+`GET /api/leaves` reads `officeflow_access`, accepts the existing list filters
+described below, and returns HTTP 200 `{ leaves, pagination }`. Employees receive
+only their own requests, and Manager/HR/Admin roles can view workspace requests.
+The current database profile/role is rechecked inside the transaction. Incoming
+role/scope claims cannot widen access; employee filters can only narrow it.
+
+`GET /api/leaves/balances?year=2027` returns the signed-in user's summary,
+regardless of review privileges or incoming owner fields. Omit year to use the
+current Dhaka year. Fractions remain numbers, zero quotas remain zero, and only
+Unpaid Leave has null total/remaining amounts. Missing employee links return 403;
+history can still load independently. Public responses exclude internal employee
+and type IDs, diagnostics and other private columns. Day counts are recomputed
+from dates and review timestamps are ISO strings. Responses are not cached.
+
+`LeaveManagement.jsx` now uses `leaveApi.js` and `useLeaveData.js`. Personal
+balances load independently of request history and never derive usage from a
+filtered page. Status/type filters run on the server, reset pagination and clear
+obsolete rows. Type options come from configured personal balance types and
+viewed requests. Next/previous uses descending request-ID cursors. Counts describe
+the current page. Changing the balance year reloads only that summary. Refresh
+loads page one with existing filters and reloads personal balances.
+
+Reads have a 15-second timeout. A 401 uses the shared Auth renewal service then
+retries that GET once; other errors are shown with retry/sign-in actions. Old
+filter/year/account results are aborted/ignored, and an account/role change
+resets the workspace. No leave records, defaults or credentials are read from
+or persisted to browser storage. Other screens and dashboard/navbar summaries
+still use their separate presentation records.
+
+Application submission and confirmed review are connected as described below.
+No schema, environment, account or role changes are made by these integrations.
+
+Manual local check: sign in, visit the Leave page and compare it with
+`http://localhost:5173/api/leaves` and
+`http://localhost:5173/api/leaves/balances?year=2027` in the same browser. An empty
+history is valid. A missing employee link gives a personal-balance setup error,
+not fabricated zero allowances. Manager/HR need prepared accounts for live
+workspace checks. Raw API URLs do not renew an expired session; reopen the app
+and sign in if required. Automated checks use fake sessions/stores and no live
+database or environment files.
+
+```sh
+node --test backend/test/api-leave-reading.test.cjs
+```
+
+## Connected leave applications
+
+`POST /api/leaves` accepts JSON `{ type, startDate, endDate, reason }` and returns
+HTTP 201 `{ leave }` after the existing submission transaction commits. All four
+supported roles may apply for themselves when they have active employee records.
+The verified cookie/current database profile owns the application; incoming
+employee, role, status, reviewer, day-count or allowance fields cannot change it.
+Types are resolved from database configuration. Dates use the Dhaka calendar;
+overlaps and each year's quota are rechecked under the employee lock.
+
+The route requires the existing JSON/Origin guard and has a separate in-memory
+limit of 30 attempts per IP per 15 minutes (429 plus Retry-After). Missing sessions
+return 401, inactive/missing employee onboarding or denied access 403, invalid
+fields/type/quota 400 with field errors, overlaps 409, and dependency failures
+safe 503. No submission reserves quota or changes balance rows; the saved request
+is pending and approved usage remains unchanged until approval.
+
+`LeaveApplicationModal.jsx` uses the configured types from the loaded personal
+balance summary, without hardcoded defaults. Opening is disabled while that
+summary is loading/unavailable or contains no types. This is navigation help;
+the backend rechecks the current employee/type/allowance when saving. Type options
+are captured when opening so a background refresh cannot rewrite the form.
+Preview day counts include both endpoints/weekends and are never submitted.
+
+The client checks/renews the current session and compares its identity with the
+open form, then POSTs only the four input fields. No POST is retried automatically,
+including after 401. Saving blocks duplicates and normal closing. The public
+response must match the owner, submitted fields and pending/unreviewed status
+before success is reported. Success closes the form, clears request filters and
+loads the first page plus the selected year's balances. No local deduction or
+browser storage update occurs.
+
+Validation/overlap/permission failures preserve the form. Timeout/network/5xx or
+malformed success responses after sending may have committed: saving stays
+disabled, and Check request list (or closing) refreshes before another attempt.
+An authentication failure before sending has no application outcome uncertainty.
+Account/role changes discard the form and late callbacks. Aborting a timed-out
+HTTP request does not guarantee that a server transaction stopped.
+
+Live manual check needs an active linked employee and configured type/allowance:
+open `/leaves`, submit a short future-dated request, verify Pending and reload.
+Its approved usage should stay unchanged. Overlapping dates should return a
+conflict and out-of-quota dates a field error. A different Manager/HR/Admin account
+can review it using the connected flow below. Automated checks use fake sessions/stores.
+
+```sh
+node --test backend/test/api-leave-submission.test.cjs
+```
+
+## Connected approval and rejection
+
+`PATCH /api/leaves/:leaveId/review` accepts JSON `{ status: 'approved' }` or
+`{ status: 'rejected' }` and returns HTTP 200 `{ leave }` after the existing review
+transaction commits. Manager, HR and Admin accounts can review other employees'
+pending requests. Employee accounts cannot review, and all reviewers are blocked
+from deciding their own request. Current database profile/role, ownership and
+pending status are checked under the existing locks. A reviewer does not need
+an employee record of their own.
+
+The endpoint reuses the JSON/Origin guard and has a separate in-memory limit of
+60 attempts per IP per 15 minutes (429 plus Retry-After). Invalid IDs/decisions
+return 400, missing sessions 401, denied access/self-review 403, absent requests
+404, and already reviewed/overlapping requests 409. Approval allowance failures
+return 400 with a field explanation. Unexpected dependency failures return safe
+503, with decision and yearly balance changes rolled back together. Incoming
+owner/reviewer/date/reason/day-count/allowance fields do not affect the decision.
+
+Approve/Reject buttons appear only for eligible workspace rows. Own pending
+requests show Another reviewer required; resolved/cancelled requests are read
+only. `LeaveReviewModal.jsx` displays the selected employee, dates, type and reason
+and requires explicit confirmation. Opening/cancelling sends no PATCH. Before
+sending, the client checks/renews the session and compares the current reviewer
+with the dialog owner. Only `{ status }` is sent. The response must match the
+request, decision, owner and reviewer and contain a valid review timestamp before
+success is reported. Saving blocks duplicate decisions and normal closing.
+
+PATCH is never replayed automatically, including after 401. Confirmed success
+fetches page one with the latest filters and reloads the signed-in user's own
+balance summary. A reviewed request can leave a Pending-only view. No local
+balance arithmetic or browser-storage mutation occurs. A 404/409 requires checking
+the request list before another attempt. Timeout/network/5xx/malformed results
+after sending may have committed: confirmation stays disabled, and Check request
+list or closing refreshes. Old-account/role callbacks are ignored.
+
+Approval rechecks overlaps and quota and synchronizes each touched year's paid
+balance atomically. Rejection changes no balances; Unpaid Leave has no paid quota
+or balance writes. The cards always remain personal: a reviewer sees their own
+allowances, while the applicant sees updated approved usage after signing in or
+refreshing their page. Other open browsers are not updated by a real-time feed.
+
+Live manual check: Employee submits a short future-dated application; another
+Manager/HR/Admin confirms approval. Sign back in as the Employee, refresh and
+verify Approved and updated allowance for the relevant year. Submit a separate
+non-overlapping request and reject it; approved usage must stay unchanged. Verify
+the reviewer cannot review their own request. These live checks remain pending
+until the database teammate prepares the accounts/onboarding/configuration.
+Automated HTTP/UI checks use fake sessions/stores, and existing repository tests
+exercise exact quota arithmetic, concurrency and rollback behavior.
+
+```sh
+node --test backend/test/api-leave-review.test.cjs
+```
 
 ## API teammate: submit leave
 
