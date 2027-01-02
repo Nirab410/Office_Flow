@@ -2,10 +2,27 @@ const express = require('express');
 const { ACCESS_COOKIE } = require('./session-cookies');
 const { AppError, ERROR_CODES } = require('../lib/app-error');
 const { toPublicLeave } = require('../leave/public-leave');
+const { rateLimit } = require('express-rate-limit');
+const { requireBrowserJson, LOCAL_FRONTEND_ORIGINS } = require('./browser-requests');
 
 function unavailable(cause) {
   return new AppError(ERROR_CODES.SERVICE_UNAVAILABLE,
     'Leave services are temporarily unavailable. Please try again later.', {}, { cause });
+}
+
+function publicLeave(leave) {
+  let reviewedAt = null;
+  if (leave?.reviewedAt !== null) {
+    if (typeof leave?.reviewedAt !== 'string') throw new Error('Invalid review timestamp.');
+    reviewedAt = new Date(leave.reviewedAt);
+    if (!Number.isFinite(reviewedAt.getTime()) || reviewedAt.toISOString() !== leave.reviewedAt) throw new Error('Invalid review timestamp.');
+  }
+  return toPublicLeave({ ...leave, reviewedAt });
+}
+
+function publicLeaveResult(result) {
+  try { return { leave: publicLeave(result?.leave) }; }
+  catch (cause) { throw unavailable(cause); }
 }
 
 function publicLeavePage(result) {
@@ -15,15 +32,7 @@ function publicLeavePage(result) {
       || leaves.length > pagination.limit || typeof pagination.hasMore !== 'boolean'
       || (pagination.hasMore ? leaves.length !== pagination.limit || pagination.nextBeforeId !== leaves.at(-1)?.id
         : pagination.nextBeforeId !== null)) throw new Error('Invalid leave page.');
-    const page = leaves.map(leave => {
-      let reviewedAt = null;
-      if (leave?.reviewedAt !== null) {
-        if (typeof leave?.reviewedAt !== 'string') throw new Error('Invalid review timestamp.');
-        reviewedAt = new Date(leave.reviewedAt);
-        if (!Number.isFinite(reviewedAt.getTime()) || reviewedAt.toISOString() !== leave.reviewedAt) throw new Error('Invalid review timestamp.');
-      }
-      return toPublicLeave({ ...leave, reviewedAt });
-    });
+    const page = leaves.map(publicLeave);
     if (page.some((leave, index) => index > 0 && leave.id >= page[index - 1].id)) throw new Error('Invalid leave order.');
     return { leaves: page, pagination: { limit: pagination.limit, hasMore: pagination.hasMore, nextBeforeId: pagination.nextBeforeId } };
   } catch (cause) { throw unavailable(cause); }
@@ -50,16 +59,24 @@ function publicBalanceSummary(result) {
   } catch (cause) { throw unavailable(cause); }
 }
 
-function createLeaveRouter({ leaves } = {}) {
-  if (!leaves || ['listLeaves', 'getMyLeaveBalances'].some(method => typeof leaves[method] !== 'function')) {
-    throw new TypeError('Leave listing and personal balance services are required.');
+function createLeaveRouter({ leaves, allowedOrigins = LOCAL_FRONTEND_ORIGINS, submitLimit = 30 } = {}) {
+  if (!leaves || ['listLeaves', 'getMyLeaveBalances', 'submitLeave'].some(method => typeof leaves[method] !== 'function')) {
+    throw new TypeError('Leave listing, balance and submission services are required.');
   }
+  if (!Number.isInteger(submitLimit) || submitLimit < 1) throw new TypeError('A positive leave submission limit is required.');
+  const browserJson = requireBrowserJson(allowedOrigins);
+  const submitLimiter = rateLimit({ limit: submitLimit, windowMs: 15 * 60 * 1000, standardHeaders: true, legacyHeaders: false,
+    handler(_req, _res, next) { next(new AppError(ERROR_CODES.RATE_LIMITED, 'Too many leave applications. Please try again later.')); },
+  });
   const router = express.Router();
   router.get('/leaves/balances', async (req, res) => {
     res.json(publicBalanceSummary(await leaves.getMyLeaveBalances(req.cookies?.[ACCESS_COOKIE], req.query)));
   });
   router.get('/leaves', async (req, res) => {
     res.json(publicLeavePage(await leaves.listLeaves(req.cookies?.[ACCESS_COOKIE], req.query)));
+  });
+  router.post('/leaves', browserJson, submitLimiter, async (req, res) => {
+    res.status(201).json(publicLeaveResult(await leaves.submitLeave(req.cookies?.[ACCESS_COOKIE], req.body)));
   });
   return router;
 }

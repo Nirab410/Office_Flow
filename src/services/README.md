@@ -22,7 +22,8 @@ saves authorized status changes through the status PATCH endpoint. Managers/admi
 can edit/reassign through `EditTaskModal.jsx` and confirm permanent deletion through
 `DeleteTaskModal.jsx`. No local
 write simulation is used. The Leave screen also reads authenticated request
-history and yearly personal balances, with submission/review integration pending.
+history and yearly personal balances, with real application submission connected
+and review integration pending.
 Other business screens and
 dashboard/navbar task summaries still use presentation records. Keep confidential
 documents and sensitive employee data out of presentation state. Live account
@@ -88,7 +89,17 @@ employee links show a balance error while history stays usable. Reads time out
 after 15 seconds, renew once on 401, and abort/ignore stale responses. Workspace
 state resets on identity/role changes. The Leave screen no longer reads/writes
 demo collections, simulates delays or performs local application/review actions.
-Those write controls return when their API integration is complete.
+Apply for leave now submits to the API; approval/rejection controls are still pending.
+
+`LeaveApplicationModal.jsx` takes its type options from the loaded personal
+balance summary, validates the four fields, and previews inclusive calendar days.
+The server owns overlap/quota checks and active employee eligibility. Before POST,
+the session/user is checked; the response must match the submitted owner/fields
+and be pending/unreviewed. Duplicates and closing while saving are blocked, and
+POST is never automatically replayed. Success clears request filters, fetches
+the first page and refreshes the selected year's balances. Pending leave does
+not deduct approved usage. Uncertain results disable resubmission and refresh
+the request list on Check request list or closing; old-account callbacks are ignored.
 
 ## State contract
 

@@ -1,6 +1,7 @@
 /** Request history and personal balances come from authenticated database reads. */
-import { useState } from 'react';
-import { CalendarDays, RefreshCw } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { CalendarDays, Plus, RefreshCw } from 'lucide-react';
+import { toast } from 'react-toastify';
 import { Alert, Badge, Button, Card, Col, Form, ProgressBar, Row, Spinner, Table } from 'react-bootstrap';
 import { useAuth } from '../context/AuthContext.jsx';
 import { ApiError } from '../services/apiClient.js';
@@ -8,6 +9,7 @@ import { LEAVE_STATUS_LABELS } from '../services/leaveApi.js';
 import { useLeaveBalances, useLeaveList } from '../services/useLeaveData.js';
 import { officeToday } from '../services/officeDate.js';
 import { statusVariant } from '../services/badgeVariants.js';
+import LeaveApplicationModal from '../components/LeaveApplicationModal.jsx';
 
 function ReadError({ error, onRetry, balances = false }) {
   const message = error instanceof ApiError ? error.message : 'Leave information could not be loaded. Please try again.';
@@ -24,9 +26,22 @@ function LeaveWorkspace({ user }) {
   const [yearInput, setYearInput] = useState(() => String(year));
   const [yearError, setYearError] = useState('');
   const balances = useLeaveBalances(year, user.id);
+  const [applicationTypes, setApplicationTypes] = useState(null);
+  const mounted = useRef(false);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const configuredTypes = (balances.summary?.balances ?? []).map(row => row.type);
+  const canApply = ['employee', 'manager', 'hr', 'admin'].includes(user.role);
   const types = [...new Set([...(balances.summary?.balances ?? []).map(row => row.type), ...list.types, list.query.type].filter(Boolean))].sort();
   const fields = list.error instanceof ApiError ? list.error.fieldErrors : {};
   function refresh() { list.reload(); balances.reload(); }
+  function checkApplications() {
+    if (!mounted.current) return;
+    setApplicationTypes(null); list.resetFilters(); balances.reload();
+  }
+  function submitted() {
+    if (!mounted.current) return;
+    checkApplications(); toast.success('Leave application submitted.');
+  }
   function loadYear(event) {
     event.preventDefault();
     if (!/^[1-9]\d{0,3}$/.test(yearInput)) { setYearError('Enter a calendar year from 1 to 9999.'); return; }
@@ -40,9 +55,10 @@ function LeaveWorkspace({ user }) {
   return <>
     <div className="d-flex flex-wrap align-items-end justify-content-between gap-3 mb-4">
       <div><h1 className="h3 mb-1">Leave Management</h1><p className="text-secondary mb-0">View leave requests and your yearly allowance.</p></div>
-      <Button variant="outline-primary" disabled={list.loading || balances.loading} onClick={refresh}>
+      <div className="d-flex flex-wrap gap-2"><Button variant="outline-primary" disabled={list.loading || balances.loading} onClick={refresh}>
         <RefreshCw size={17} aria-hidden="true" /> <span className="ms-1">Refresh leave information</span>
-      </Button>
+      </Button>{canApply && <Button disabled={balances.loading || Boolean(balances.error) || !configuredTypes.length}
+        onClick={() => setApplicationTypes([...configuredTypes])}><Plus size={17} aria-hidden="true" /> <span className="ms-1">Apply for leave</span></Button>}</div>
     </div>
 
     <section aria-labelledby="leave-balances-heading" className="mb-4">
@@ -107,6 +123,8 @@ function LeaveWorkspace({ user }) {
       <span className="small text-secondary">Page {list.pageNumber}</span>
       <Button variant="outline-secondary" disabled={list.loading || Boolean(list.error) || !list.pagination?.hasMore} onClick={list.nextPage}>Next page</Button>
     </Card.Footer></Card>
+    {applicationTypes && canApply && <LeaveApplicationModal userId={user.id} types={applicationTypes} onHide={() => setApplicationTypes(null)}
+      onSubmitted={submitted} onCheckList={checkApplications} />}
   </>;
 }
 

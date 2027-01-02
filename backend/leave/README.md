@@ -3,8 +3,9 @@
 The backend implements validation, internal permissions, calendar calculations
 and transactional submission/approval/rejection, scoped request reads and yearly
 balance summaries. `GET /api/leaves` and `GET /api/leaves/balances` and the Leave
-screen now read database records. Submission/review routes and screen actions are
-the next integration steps; no local write simulation remains on this screen.
+screen now read database records. `POST /api/leaves` and the Apply for leave form
+submit real applications. Review routes/actions are the next integration step;
+no local write simulation remains on this screen.
 
 ## Connected HTTP reads and screen
 
@@ -42,9 +43,9 @@ resets the workspace. No leave records, defaults or credentials are read from
 or persisted to browser storage. Other screens and dashboard/navbar summaries
 still use their separate presentation records.
 
-This read checkpoint exposes no leave POST/PATCH route and shows no application
-or review actions. Those controls will return when their real write APIs are
-connected. No schema, environment, account or role changes are made here.
+Application submission is connected as described below. No review PATCH route
+or approval/rejection controls exist yet. No schema, environment, account or
+role changes are made by these integrations.
 
 Manual local check: sign in, visit the Leave page and compare it with
 `http://localhost:5173/api/leaves` and
@@ -57,6 +58,55 @@ database or environment files.
 
 ```sh
 node --test backend/test/api-leave-reading.test.cjs
+```
+
+## Connected leave applications
+
+`POST /api/leaves` accepts JSON `{ type, startDate, endDate, reason }` and returns
+HTTP 201 `{ leave }` after the existing submission transaction commits. All four
+supported roles may apply for themselves when they have active employee records.
+The verified cookie/current database profile owns the application; incoming
+employee, role, status, reviewer, day-count or allowance fields cannot change it.
+Types are resolved from database configuration. Dates use the Dhaka calendar;
+overlaps and each year's quota are rechecked under the employee lock.
+
+The route requires the existing JSON/Origin guard and has a separate in-memory
+limit of 30 attempts per IP per 15 minutes (429 plus Retry-After). Missing sessions
+return 401, inactive/missing employee onboarding or denied access 403, invalid
+fields/type/quota 400 with field errors, overlaps 409, and dependency failures
+safe 503. No submission reserves quota or changes balance rows; the saved request
+is pending and approved usage remains unchanged until approval.
+
+`LeaveApplicationModal.jsx` uses the configured types from the loaded personal
+balance summary, without hardcoded defaults. Opening is disabled while that
+summary is loading/unavailable or contains no types. This is navigation help;
+the backend rechecks the current employee/type/allowance when saving. Type options
+are captured when opening so a background refresh cannot rewrite the form.
+Preview day counts include both endpoints/weekends and are never submitted.
+
+The client checks/renews the current session and compares its identity with the
+open form, then POSTs only the four input fields. No POST is retried automatically,
+including after 401. Saving blocks duplicates and normal closing. The public
+response must match the owner, submitted fields and pending/unreviewed status
+before success is reported. Success closes the form, clears request filters and
+loads the first page plus the selected year's balances. No local deduction or
+browser storage update occurs.
+
+Validation/overlap/permission failures preserve the form. Timeout/network/5xx or
+malformed success responses after sending may have committed: saving stays
+disabled, and Check request list (or closing) refreshes before another attempt.
+An authentication failure before sending has no application outcome uncertainty.
+Account/role changes discard the form and late callbacks. Aborting a timed-out
+HTTP request does not guarantee that a server transaction stopped.
+
+Live manual check needs an active linked employee and configured type/allowance:
+open `/leaves`, submit a short future-dated request, verify Pending and reload.
+Its approved usage should stay unchanged. Overlapping dates should return a
+conflict and out-of-quota dates a field error. Approving/rejecting this request
+remains the next integration step. Automated checks use fake sessions/stores.
+
+```sh
+node --test backend/test/api-leave-submission.test.cjs
 ```
 
 ## API teammate: submit leave

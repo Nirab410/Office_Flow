@@ -53,7 +53,8 @@ describe('database leave history and personal balances', () => {
     expect(screen.queryByText('999 total')).not.toBeInTheDocument();
     expect(localStorage.getItem('officeflow:leaves')).toBe(before);
     expect(leaveApi.getMyBalances).toHaveBeenCalledWith(year, expect.objectContaining({ expectedUserId: ID, signal: expect.any(AbortSignal) }));
-    expect(screen.queryByRole('button', { name: /Apply for leave|Approve|Reject/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Apply for leave' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: /Approve|Reject/ })).not.toBeInTheDocument();
   });
 
   it.each(['manager', 'hr', 'admin'])('shows workspace history and personal balance cards for %s', async role => {

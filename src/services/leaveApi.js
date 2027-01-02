@@ -49,16 +49,18 @@ function readBalances(result, year, expectedUserId) {
 }
 
 export function createLeaveApi({ client = createApiClient('/api'), authentication = authApi } = {}) {
-  async function request(path, signal) {
+  async function request(path, signal, { method = 'GET', body } = {}) {
     notAborted(signal);
     const controller = new AbortController();
     const abort = () => controller.abort();
     signal?.addEventListener('abort', abort, { once: true });
     let timedOut = false;
     const timer = setTimeout(() => { timedOut = true; controller.abort(); }, 15_000);
-    try { return await client.get(path, { signal: controller.signal }); }
+    try { return method === 'POST' ? await client.post(path, body, { signal: controller.signal })
+      : await client.get(path, { signal: controller.signal }); }
     catch (error) {
-      if (timedOut && !signal?.aborted) throw new ApiError('Loading leave information took too long. Please try again.', { code: 'TIMEOUT' });
+      if (timedOut && !signal?.aborted) throw new ApiError(method === 'GET' ? 'Loading leave information took too long. Please try again.'
+        : 'Submitting leave took too long. Check your request list before trying again.', { code: 'TIMEOUT' });
       throw error;
     } finally { clearTimeout(timer); signal?.removeEventListener('abort', abort); }
   }
@@ -74,6 +76,32 @@ export function createLeaveApi({ client = createApiClient('/api'), authenticatio
     }
   }
   return {
+    async submitLeave(input, { expectedUserId } = {}) {
+      let sent = false;
+      try {
+        const user = await authentication.loadSession();
+        if (!user || (expectedUserId && user.id !== expectedUserId)) {
+          throw new ApiError('Your session has changed. Please sign in again.', { status: 401, code: 'UNAUTHENTICATED' });
+        }
+        if (user.active !== true || !['employee', 'manager', 'hr', 'admin'].includes(user.role)) {
+          throw new ApiError('Your account cannot apply for leave.', { status: 403, code: 'FORBIDDEN' });
+        }
+        const body = { type: input.type.trim(), startDate: input.startDate, endDate: input.endDate, reason: input.reason.trim() };
+        sent = true;
+        // Check/renew before writing; never replay a potentially committed POST.
+        const result = await request('/leaves', undefined, { method: 'POST', body });
+        const leave = readLeavePage({ leaves: [result?.leave], pagination: { limit: 1, hasMore: false, nextBeforeId: null } }, 1).leaves[0];
+        if (leave.employeeUserId !== user.id || leave.status !== 'pending' || leave.reviewedBy !== null || leave.reviewedAt !== null
+          || ['type', 'startDate', 'endDate', 'reason'].some(field => leave[field] !== body[field])) throw invalid();
+        return leave;
+      } catch (error) {
+        const safe = error instanceof ApiError ? new ApiError(error.message, error)
+          : new ApiError('The application could not be confirmed. Please check your request list.', { code: 'REQUEST_FAILED' });
+        safe.outcomeUnknown = sent && (safe.code === 'INVALID_RESPONSE'
+          || ![400, 401, 403, 404, 409, 413, 415, 422, 429].includes(safe.status));
+        throw safe;
+      }
+    },
     async listLeaves(filters = {}, { signal } = {}) {
       const limit = filters.limit ?? 20;
       const query = new URLSearchParams({ limit: String(limit) });
