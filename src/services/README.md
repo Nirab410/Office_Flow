@@ -23,7 +23,8 @@ can edit/reassign through `EditTaskModal.jsx` and confirm permanent deletion thr
 `DeleteTaskModal.jsx`. No local
 write simulation is used. The Leave screen also reads authenticated request
 history and yearly personal balances, with real application submission connected
-and confirmed Manager/HR/Admin review connected.
+and confirmed Manager/HR/Admin review connected. Meeting Rooms also uses real
+catalog/schedule reads, booking/cancellation and Manager/Admin room management.
 Other business screens and
 dashboard/navbar task summaries still use presentation records. Keep confidential
 documents and sensitive employee data out of presentation state. Live account
@@ -112,6 +113,27 @@ A 404/409 or uncertain result requires refreshing before another attempt. The
 applicant's paid balance updates on the server; the reviewer's cards still show
 their own allowance. Other accounts need a refresh to see changes. No local
 balance deduction, browser task/leave mutation or real-time subscription is used.
+
+`roomApi.js`, `roomTime.js` and `useRoomData.js` connect Meeting Rooms to the Node
+API. Catalog and schedule pages are independent, filtered on the server and use
+bounded ID/chronological cursors. A booking form loads its own available-room
+pages with Load more; it never assumes a displayed page is the complete catalog.
+Times use Asia/Dhaka and preserve stored seconds/microseconds/24:00 when reading.
+Nullable historical fields display unavailable fallbacks. The shared schedule is
+visible to all supported active roles. Employee/HR cancel their own reservations;
+Manager/Admin can cancel any and create/edit rooms. Edits fetch fresh room data,
+and maintenance retains existing reservations. Cancellation requires confirmation
+and keeps history, available with the Cancelled status filter.
+
+`RoomMutation.jsx` handles pending saves, duplicate prevention, safe errors and
+unknown outcomes for the booking, room editor and cancellation dialogs. Writes
+check the session/dialog identity and never replay POST/PATCH. Success refetches
+server data; stale/uncertain outcomes require refresh before another attempt.
+Read requests renew once on 401, time out after 15 seconds, and ignore obsolete
+filter/account responses. Account/role changes discard dialogs and page state.
+No room/booking records are read from or written to demo storage. Dashboard and
+navbar summaries remain separate presentation data, and live account checks
+still need the configured database rooms and appropriate test roles.
 
 ## State contract
 

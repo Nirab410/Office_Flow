@@ -9,11 +9,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './main.jsx';
 import { authApi } from './services/authApi.js';
 import { taskApi } from './services/taskApi.js';
+import { roomApi } from './services/roomApi.js';
 
 vi.mock('./services/authApi.js', () => ({ authApi: { loadSession: vi.fn(), login: vi.fn(), logout: vi.fn() } }));
 vi.mock('./services/taskApi.js', async importOriginal => ({
   ...await importOriginal(), taskApi: { listTasks: vi.fn() },
 }));
+vi.mock('./services/roomApi.js', async importOriginal => ({ ...await importOriginal(), roomApi: { listRooms: vi.fn(), listBookings: vi.fn() } }));
 let verifiedUser;
 beforeEach(() => {
   verifiedUser = null;
@@ -21,6 +23,8 @@ beforeEach(() => {
   authApi.loadSession.mockImplementation(async () => verifiedUser);
   authApi.logout.mockImplementation(async () => { verifiedUser = null; return { message: 'Signed out.' }; });
   taskApi.listTasks.mockResolvedValue({ tasks: [], pagination: { limit: 20, hasMore: false, nextBeforeId: null } });
+  roomApi.listRooms.mockResolvedValue({ rooms: [], pagination: { limit: 20, hasMore: false, nextAfterId: null } });
+  roomApi.listBookings.mockResolvedValue({ bookings: [], pagination: { limit: 20, hasMore: false, nextCursor: null } });
 });
 
 /**

@@ -33,8 +33,10 @@ documented in [`rooms/README.md`](rooms/README.md). Creation locks the room,
 rechecks availability/overlap and saves the verified organizer's scheduled
 reservation. Cancellation uses the same room mutex and retains booking history.
 Room lists/lookups serve the cards; managers/admins can create/edit rooms with
-case-insensitive name checks and maintenance coordination. Core room services
-are implemented; HTTP/frontend integration and live workflow verification remain pending.
+case-insensitive name checks and maintenance coordination. Room listing/lookup,
+creation/editing and booking listing/lookup/creation/cancellation now have HTTP
+endpoints and a connected Meeting Rooms screen. Dedicated live account checks
+remain pending; automated tests use fake services/stores.
 
 ## Current implementation: registration, login and session services
 
@@ -47,8 +49,9 @@ Registration is connected through `POST /api/auth/register` and the React sign-u
 screen. Login, session checks, refresh and logout now have HTTP endpoints and
 React integration. Task listing, lookup, creation, editing, status, deletion and
 eligible-assignee HTTP endpoints are implemented. Leave list/balance reads are also
-connected, including leave submission/review; room and other business APIs remain later steps. The task
-and Leave screens read database records; other business screens and dashboard/notification
+connected, including leave submission/review. Room catalog/management and shared
+reservation/booking/cancellation APIs are also connected. The Task, Leave and
+Meeting Rooms screens use database records; other business screens and dashboard/notification
 summaries still use presentation data.
 
 The previous custom password-hashing implementation has been removed. Application

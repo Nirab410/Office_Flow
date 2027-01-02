@@ -191,7 +191,7 @@ test('the actual server entry point starts, serves health and exits cleanly on S
   const assignees = await fetch(address + '/api/tasks/assignees', { signal: AbortSignal.timeout(5000) });
   assert.equal(assignees.status, 401);
   assert.equal((await assignees.json()).error.code, 'UNAUTHENTICATED');
-  for (const path of ['/api/leaves', '/api/leaves/balances']) {
+  for (const path of ['/api/leaves', '/api/leaves/balances', '/api/rooms', '/api/room-bookings']) {
     const leave = await fetch(address + path, { signal: AbortSignal.timeout(5000) });
     assert.equal(leave.status, 401);
     assert.equal((await leave.json()).error.code, 'UNAUTHENTICATED');
