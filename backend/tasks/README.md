@@ -4,8 +4,54 @@ The backend implements task input validation, internal permission checks, task
 creation with an initial assignment, filtered/paginated listing, individual
 lookup, status updates, editing with reassignment and deletion with related rows.
 `GET /api/tasks` is connected to these services using the authentication cookie.
-The task screen reads this endpoint with filters and cursor pagination. Other
-task HTTP operations and corresponding write controls are subsequent steps.
+The task screen reads this endpoint with filters and cursor pagination.
+`POST /api/tasks` and `GET /api/tasks/assignees` now support creation/assignment.
+The create form and remaining write controls are subsequent screen integration steps.
+
+## Connected creation and eligible team members
+
+Only verified Manager/Admin users can call these endpoints. Both recheck the
+current application profile and role inside a transaction. Employee and HR
+accounts receive 403, including when request fields claim a management role.
+
+`POST /api/tasks` accepts UTF-8 JSON `{ title, description, assigneeId, priority,
+dueDate }`. It uses the existing transactional creation service and returns
+HTTP 201 `{ task }` after COMMIT. The initial status is `pending`, creator and
+assigning user come from the verified manager, and the internal employee ID is
+resolved from the selected user UUID. Caller-supplied identity/status/audit
+fields do not control these values. Session cookies are not changed.
+
+JSON and the existing explicit Origin allowlist are required for this write.
+The local in-memory limiter allows 30 attempts per IP per 15 minutes and returns
+429 with Retry-After when exceeded. Missing/expired credentials return 401,
+insufficient/currently inactive access returns 403, form or assignee eligibility
+errors return 400 with field errors, and dependency failures return safe 503.
+Task/assignment failures roll back together. A failure during COMMIT can leave
+the outcome unknown; clients must not automatically retry the POST and should
+check the task list before resubmitting. Idempotency keys are not implemented.
+
+`GET /api/tasks/assignees` returns active accounts that have an active linked
+employee record and a supported role. It exposes only `{ id, name }`, excluding
+email, phone, internal employee IDs, employee codes and other private fields.
+Optional filters are literal name `search` (at most 200 Unicode characters),
+`limit` (default 50, maximum 100) and `afterId` (the returned UUID cursor).
+Results are ordered by user UUID ascending. The shape is `{ assignees,
+pagination: { limit, hasMore, nextAfterId } }`. Retain search/limit when following
+the cursor; an empty eligible list is valid. The selected assignee is locked and
+rechecked on creation because eligibility may change after listing.
+
+Signup creates an application account with the Employee role; it does not create
+an employee record or make the account a manager. A successful live creation
+check therefore needs a Manager/Admin test account and at least one active,
+onboarded team member, set up by the database teammate. The current Employee
+account can verify that the assignment directory is denied at
+`http://localhost:5173/api/tasks/assignees` while ordinary task listing still works.
+No schema migration, credential change or automatic role change is part of this
+checkpoint. The current task screen remains read only until its create form is wired.
+
+```sh
+node --test backend/test/api-task-creation.test.cjs
+```
 
 ## Connected task screen
 

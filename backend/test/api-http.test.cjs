@@ -188,6 +188,9 @@ test('the actual server entry point starts, serves health and exits cleanly on S
   const tasks = await fetch(address + '/api/tasks', { signal: AbortSignal.timeout(5000) });
   assert.equal(tasks.status, 401);
   assert.equal((await tasks.json()).error.code, 'UNAUTHENTICATED');
+  const assignees = await fetch(address + '/api/tasks/assignees', { signal: AbortSignal.timeout(5000) });
+  assert.equal(assignees.status, 401);
+  assert.equal((await assignees.json()).error.code, 'UNAUTHENTICATED');
   child.kill('SIGTERM');
   assert.deepEqual(await ended, [0, null]);
 });

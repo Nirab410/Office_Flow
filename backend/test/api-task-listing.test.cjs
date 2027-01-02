@@ -60,7 +60,7 @@ async function fixture(t, { user = { ...actor }, currentProfile = { ...profile, 
       });
     } };
   } });
-  const server = createApp({ apiRouter: createTaskRouter({ tasks: suppliedService ?? tasks }) }).listen(0, '127.0.0.1');
+  const server = createApp({ apiRouter: createTaskRouter({ tasks: { ...tasks, ...suppliedService } }) }).listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(async () => {
     const stopped = new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
@@ -241,10 +241,10 @@ test('one task repository is reused without performing any reads during construc
   assert.equal(calls.transactions, 2);
 });
 
-test('this read-only checkpoint does not expose task writes', async t => {
+test('task writes require JSON before any authentication or repository calls', async t => {
   const { request, calls } = await fixture(t);
   const response = await request('', { method: 'POST' });
-  assert.equal(response.status, 404);
+  assert.equal(response.status, 415);
   assert.equal(calls.tokens.length, 0);
   assert.equal(calls.builds, 0);
 });

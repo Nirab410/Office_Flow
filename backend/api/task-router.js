@@ -2,6 +2,29 @@ const express = require('express');
 const { ACCESS_COOKIE } = require('./session-cookies');
 const { toPublicTask } = require('../tasks/public-task');
 const { AppError, ERROR_CODES } = require('../lib/app-error');
+const { rateLimit } = require('express-rate-limit');
+const { requireBrowserJson, LOCAL_FRONTEND_ORIGINS } = require('./browser-requests');
+
+function unavailable(cause) {
+  return new AppError(ERROR_CODES.SERVICE_UNAVAILABLE, 'Task services are temporarily unavailable. Please try again later.', {}, { cause });
+}
+
+function publicAssigneeList(result) {
+  try {
+    const { assignees, pagination } = result ?? {};
+    if (!Array.isArray(assignees) || !Number.isInteger(pagination?.limit)
+      || pagination.limit < 1 || pagination.limit > 100 || assignees.length > pagination.limit
+      || typeof pagination.hasMore !== 'boolean'
+      || (pagination.hasMore ? assignees.length !== pagination.limit || pagination.nextAfterId !== assignees.at(-1)?.id
+        : pagination.nextAfterId !== null)) throw new Error('Invalid assignee page.');
+    return { assignees: assignees.map(person => {
+      if (typeof person?.id !== 'string' || !person.id || typeof person.name !== 'string' || !person.name.trim()) {
+        throw new Error('Invalid public assignee.');
+      }
+      return { id: person.id, name: person.name };
+    }), pagination: { limit: pagination.limit, hasMore: pagination.hasMore, nextAfterId: pagination.nextAfterId } };
+  } catch (cause) { throw unavailable(cause); }
+}
 
 function publicTaskList(result) {
   try {
@@ -21,9 +44,28 @@ function publicTaskList(result) {
   }
 }
 
-function createTaskRouter({ tasks } = {}) {
-  if (!tasks || typeof tasks.listTasks !== 'function') throw new TypeError('Task listing services are required.');
+function createTaskRouter({ tasks, allowedOrigins = LOCAL_FRONTEND_ORIGINS, createLimit = 30 } = {}) {
+  if (!tasks || ['listTasks', 'listTaskAssignees', 'createTask'].some(method => typeof tasks[method] !== 'function')) {
+    throw new TypeError('Task listing, assignee and creation services are required.');
+  }
+  if (!Number.isInteger(createLimit) || createLimit < 1) throw new TypeError('A positive task creation limit is required.');
+  const browserJson = requireBrowserJson(allowedOrigins);
+  const limiter = rateLimit({ limit: createLimit, windowMs: 15 * 60 * 1000, standardHeaders: true, legacyHeaders: false,
+    handler(_req, _res, next) {
+      next(new AppError(ERROR_CODES.RATE_LIMITED, 'Too many task creation attempts. Please try again later.'));
+    },
+  });
   const router = express.Router();
+  router.get('/tasks/assignees', async (req, res) => {
+    res.json(publicAssigneeList(await tasks.listTaskAssignees(req.cookies?.[ACCESS_COOKIE], req.query)));
+  });
+  router.post('/tasks', browserJson, limiter, async (req, res) => {
+    const result = await tasks.createTask(req.cookies?.[ACCESS_COOKIE], req.body);
+    let task;
+    try { task = toPublicTask(result?.task); }
+    catch (cause) { throw unavailable(cause); }
+    res.status(201).json({ task });
+  });
   router.get('/tasks', async (req, res) => {
     // No token, actor, role or visibility scope is accepted from query/body/headers.
     // The task service authenticates this cookie and rechecks database access.

@@ -159,6 +159,24 @@ function createTaskRepository({ db } = {}) {
           }
         },
 
+        async listTaskAssignees({ filters }) {
+          const result = await client.query(`
+            SELECT employee.id AS "employeeId", profile.id, profile.full_name AS name,
+                   application_role.role_name AS role, profile.is_active AS active,
+                   employee.employment_status AS "employmentStatus"
+            FROM public.app_users AS profile
+            JOIN public.roles AS application_role ON application_role.id = profile.role_id
+            JOIN public.employees AS employee ON employee.user_id = profile.id
+            WHERE profile.is_active = TRUE AND employee.employment_status = 'active'
+              AND application_role.role_name = ANY($4::text[])
+              AND ($1::text = '' OR strpos(lower(profile.full_name), lower($1)) > 0)
+              AND ($2::uuid IS NULL OR profile.id > $2)
+            ORDER BY profile.id ASC
+            LIMIT $3::integer
+          `, [filters.search, filters.afterId, filters.limit + 1, ['Admin', 'Manager', 'HR', 'Employee']]);
+          return result.rows;
+        },
+
         async lockAssignee(userId) {
           const result = await client.query(`
             SELECT employee.id AS "employeeId", profile.id, profile.full_name AS name,
