@@ -6,8 +6,8 @@ export const TASK_STATUS_LABELS = Object.freeze({
 });
 export const TASK_PRIORITY_LABELS = Object.freeze({ low: 'Low', medium: 'Medium', high: 'High', urgent: 'Urgent' });
 
-function invalidResponse() {
-  return new ApiError('We could not read the task list. Please try again.', { code: 'INVALID_RESPONSE' });
+function invalidResponse(message = 'We could not read the task list. Please try again.') {
+  return new ApiError(message, { code: 'INVALID_RESPONSE' });
 }
 
 function readTaskPage(result, limit) {
@@ -39,23 +39,56 @@ function assertNotAborted(signal) {
   if (signal?.aborted) throw new DOMException('The request was cancelled.', 'AbortError');
 }
 
+function readAssigneePage(result, limit, afterId) {
+  const { assignees, pagination } = result ?? {};
+  if (!Array.isArray(assignees) || pagination?.limit !== limit || assignees.length > limit
+    || typeof pagination.hasMore !== 'boolean'
+    || (pagination.hasMore ? assignees.length !== limit || pagination.nextAfterId !== assignees.at(-1)?.id
+      : pagination.nextAfterId !== null)) throw invalidResponse('We could not read the team member list. Please try again.');
+  let previous = afterId ?? null;
+  const people = assignees.map(person => {
+    if (typeof person?.id !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(person.id)
+      || (previous !== null && person.id <= previous) || typeof person.name !== 'string' || !person.name.trim()) {
+      throw invalidResponse('We could not read the team member list. Please try again.');
+    }
+    previous = person.id;
+    return { id: person.id, name: person.name };
+  });
+  return { assignees: people, pagination: { limit, hasMore: pagination.hasMore, nextAfterId: pagination.nextAfterId } };
+}
+
 export function createTaskApi({ client = createApiClient('/api'), authentication = authApi } = {}) {
-  async function get(path, signal) {
+  async function request(method, path, body, signal) {
     assertNotAborted(signal);
     const controller = new AbortController();
     const abort = () => controller.abort();
     signal?.addEventListener('abort', abort, { once: true });
     let timedOut = false;
     const timer = setTimeout(() => { timedOut = true; controller.abort(); }, 15_000);
-    try { return await client.get(path, { signal: controller.signal }); }
+    try { return method === 'GET' ? await client.get(path, { signal: controller.signal })
+      : await client.post(path, body, { signal: controller.signal }); }
     catch (error) {
       if (timedOut && !signal?.aborted) {
-        throw new ApiError('Loading tasks took too long. Please try again.', { code: 'TIMEOUT' });
+        throw new ApiError(method === 'GET' ? 'Loading tasks took too long. Please try again.'
+          : 'Task creation took too long. Check the task list before trying again.', { code: 'TIMEOUT' });
       }
       throw error;
     } finally {
       clearTimeout(timer);
       signal?.removeEventListener('abort', abort);
+    }
+  }
+
+  async function read(path, signal) {
+    try { return await request('GET', path, undefined, signal); }
+    catch (error) {
+      assertNotAborted(signal);
+      if (error.status !== 401) throw error;
+      // Shared Auth serializes renewal against login/logout. Retry this GET once.
+      const user = await authentication.loadSession();
+      assertNotAborted(signal);
+      if (!user) throw new ApiError('Your session has ended. Please sign in again.', { code: 'UNAUTHENTICATED', status: 401 });
+      return request('GET', path, undefined, signal);
     }
   }
 
@@ -70,21 +103,41 @@ export function createTaskApi({ client = createApiClient('/api'), authentication
       }
       query.set('limit', String(limit));
       const path = '/tasks?' + query.toString();
-      let result;
-      try { result = await get(path, signal); }
-      catch (error) {
-        assertNotAborted(signal);
-        if (error.status !== 401) throw error;
-        // Shared Auth serializes renewal against login/logout. Retry this GET once.
-        const user = await authentication.loadSession();
-        assertNotAborted(signal);
-        if (!user) throw new ApiError('Your session has ended. Please sign in again.', {
-          code: 'UNAUTHENTICATED', status: 401,
-        });
-        result = await get(path, signal);
-      }
+      const result = await read(path, signal);
       assertNotAborted(signal);
       return readTaskPage(result, limit);
+    },
+    async listAssignees({ search = '', afterId, limit = 50 } = {}, { signal } = {}) {
+      const query = new URLSearchParams({ limit: String(limit) });
+      if (search.trim()) query.set('search', search.trim());
+      if (afterId) query.set('afterId', afterId);
+      const result = await read('/tasks/assignees?' + query, signal);
+      assertNotAborted(signal);
+      return readAssigneePage(result, limit, afterId);
+    },
+    async createTask(input, { expectedUserId } = {}) {
+      let sent = false;
+      try {
+        // Renew/check the session before sending a non-idempotent request. Never replay the POST.
+        const user = await authentication.loadSession();
+        if (!user || (expectedUserId && user.id !== expectedUserId)) {
+          throw new ApiError('Your session has changed. Please sign in again.', { code: 'UNAUTHENTICATED', status: 401 });
+        }
+        if (!['manager', 'admin'].includes(user.role)) {
+          throw new ApiError('Your account cannot create tasks.', { code: 'FORBIDDEN', status: 403 });
+        }
+        const body = { title: input.title.trim(), description: input.description.trim(),
+          assigneeId: input.assigneeId, priority: input.priority, dueDate: input.dueDate };
+        sent = true;
+        const result = await request('POST', '/tasks', body);
+        return readTaskPage({ tasks: [result?.task], pagination: { limit: 1, hasMore: false, nextBeforeId: null } }, 1).tasks[0];
+      } catch (error) {
+        const safe = error instanceof ApiError ? new ApiError(error.message, error)
+          : new ApiError('Task creation could not be confirmed. Please check the task list.', { code: 'REQUEST_FAILED' });
+        safe.outcomeUnknown = sent && (safe.code === 'INVALID_RESPONSE'
+          || ![400, 401, 403, 404, 409, 413, 415, 422, 429].includes(safe.status));
+        throw safe;
+      }
     },
   };
 }

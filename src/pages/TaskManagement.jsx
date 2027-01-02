@@ -1,14 +1,21 @@
-/** Task Management reads authenticated database tasks; write actions follow in the next API step. */
-import { ClipboardList, Filter, RefreshCw, Search } from 'lucide-react';
+/** Task Management lists database tasks and lets authorized managers create and assign work. */
+import { useState } from 'react';
+import { ClipboardList, Filter, Plus, RefreshCw, Search } from 'lucide-react';
+import { toast } from 'react-toastify';
 import { Alert, Badge, Button, Card, Col, Form, Row, Spinner, Table } from 'react-bootstrap';
 import { useAuth } from '../context/AuthContext.jsx';
 import { priorityVariant, statusVariant } from '../services/badgeVariants.js';
 import { ApiError } from '../services/apiClient.js';
 import { TASK_PRIORITY_LABELS, TASK_STATUS_LABELS } from '../services/taskApi.js';
 import { useTaskList } from '../services/useTaskList.js';
+import CreateTaskModal from '../components/CreateTaskModal.jsx';
 
 function TaskList({ user }) {
   const list = useTaskList();
+  const [creating, setCreating] = useState(false);
+  const canManage = ['manager', 'admin'].includes(user.role);
+  function checkList() { setCreating(false); list.resetFilters(); }
+  function created() { checkList(); toast.success('Task created and assigned.'); }
   const fields = list.error instanceof ApiError ? list.error.fieldErrors : {};
   const hasFilters = ['search', 'status', 'priority', 'assigneeId'].some(field => Boolean(list.query[field]));
   const sessionEnded = list.error?.status === 401;
@@ -20,9 +27,12 @@ function TaskList({ user }) {
         <h1 className="h3 mb-1">Task Management</h1>
         <p className="text-secondary mb-0">View and filter work across the office.</p>
       </div>
-      <Button variant="outline-primary" disabled={list.loading} onClick={list.reload}>
-        <RefreshCw size={17} aria-hidden="true" /> <span className="ms-1">Refresh tasks</span>
-      </Button>
+      <div className="d-flex flex-wrap gap-2">
+        <Button variant="outline-primary" disabled={list.loading} onClick={list.reload}>
+          <RefreshCw size={17} aria-hidden="true" /> <span className="ms-1">Refresh tasks</span>
+        </Button>
+        {canManage && <Button onClick={() => setCreating(true)}><Plus size={17} aria-hidden="true" /> <span className="ms-1">Create task</span></Button>}
+      </div>
     </div>
 
     <Card className="border-0 shadow-sm mb-4">
@@ -116,6 +126,7 @@ function TaskList({ user }) {
         <Button variant="outline-secondary" disabled={list.loading || Boolean(list.error) || !list.pagination?.hasMore} onClick={list.nextPage}>Next page</Button>
       </Card.Footer>
     </Card>
+    {creating && canManage && <CreateTaskModal userId={user.id} onHide={() => setCreating(false)} onCreated={created} onCheckList={checkList} />}
   </>;
 }
 

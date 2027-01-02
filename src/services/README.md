@@ -16,8 +16,9 @@ retry. No automatic login/logout retry occurs, and requests time out after 15 se
 
 The Task Management screen now reads authenticated database tasks through
 `taskApi.js` and `useTaskList.js`. It replaces browser demo task records with real
-loading, empty and error states. Task writes are not connected yet, so the screen
-has no local create/edit/delete/status simulation. Other business screens and
+loading, empty and error states. Manager/Admin accounts can also create and assign
+tasks using `CreateTaskModal.jsx` and the eligible-assignee API. Editing, deletion
+and status actions are still pending; no local write simulation is used. Other business screens and
 dashboard/navbar task summaries still use presentation records. Keep confidential
 documents and sensitive employee data out of presentation state. Live account
 profiles are currently read only.
@@ -31,6 +32,16 @@ known assignee options reset when the signed-in identity or role changes.
 Assignee options come from viewed task pages; a full employee directory remains
 a separate integration step. Task dates remain calendar strings, shared tasks
 show all assignees, and counts refer to the current page only.
+
+The creation form fetches its own eligible employee options when opened, with
+debounced server-side name search and cursor-based Load more. Employee/HR users
+cannot open it. The session is checked/renewed before POST and compared with the
+form's user ID. Only title, description, assigneeId, priority and dueDate are sent.
+Dates use the Dhaka office day. Duplicate saves and normal closing while saving
+are blocked. Confirmed creation resets filters and refetches the first task page.
+POST is never automatically replayed. An uncertain network/timeout/server result
+disables resubmission and offers Check task list to refresh before trying again.
+No task or credential data is stored in browser storage by this flow.
 
 ## State contract
 

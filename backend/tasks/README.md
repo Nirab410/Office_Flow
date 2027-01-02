@@ -6,7 +6,8 @@ lookup, status updates, editing with reassignment and deletion with related rows
 `GET /api/tasks` is connected to these services using the authentication cookie.
 The task screen reads this endpoint with filters and cursor pagination.
 `POST /api/tasks` and `GET /api/tasks/assignees` now support creation/assignment.
-The create form and remaining write controls are subsequent screen integration steps.
+The Create task form is connected for Manager/Admin accounts. Editing, deletion
+and status controls are subsequent screen integration steps.
 
 ## Connected creation and eligible team members
 
@@ -47,7 +48,8 @@ onboarded team member, set up by the database teammate. The current Employee
 account can verify that the assignment directory is denied at
 `http://localhost:5173/api/tasks/assignees` while ordinary task listing still works.
 No schema migration, credential change or automatic role change is part of this
-checkpoint. The current task screen remains read only until its create form is wired.
+checkpoint. Employee and HR screens remain read only; Manager/Admin screens can
+open the connected creation form.
 
 ```sh
 node --test backend/test/api-task-creation.test.cjs
@@ -76,9 +78,41 @@ session restoration/renewal, then retries that GET once. A failed renewal offers
 sign-in; 400/403/429/503 and network errors are surfaced without automatic retry.
 Cancelling a list request does not cancel a shared refresh already in progress.
 
-This checkpoint is read only: create/edit/delete/status controls do not simulate
-writes to database tasks. Dashboard and navbar task summaries still use separate
-presentation records until their own data integration is completed.
+Managers/admins can create tasks using the connected form below. Editing,
+deletion and status controls do not yet perform writes. Dashboard and navbar
+task summaries still use separate presentation records until their integration.
+
+### Create task form and save outcomes
+
+`CreateTaskModal.jsx` opens only for Manager/Admin accounts. `useTaskAssignees.js`
+loads eligible names from `/api/tasks/assignees` on opening, with debounced name
+search and a Load more button using UUID cursors. It never uses the browser's
+demo roster. Stale picker reads are aborted/ignored; closing or changing the
+account/role discards the form. Empty directories show team member setup guidance.
+
+The form validates title/description lengths, a selected loaded assignee,
+priority and due date. `officeDate.js` uses the same Dhaka calendar as the backend;
+the backend remains authoritative and rechecks eligibility/dates on submission.
+Before POST, `taskApi.createTask` checks/renews the session, verifies that the
+manager identity still matches the open form, then sends only the five task fields.
+Neither creator identity, status nor internal employee IDs are sent.
+
+Saving blocks duplicate submission and normal modal closing. No POST is retried
+automatically, including on 401. On confirmed success, the form closes, filters
+reset, the first task page is fetched again and a success toast appears. No record
+is written to localStorage. Late success cannot update a different account's UI.
+
+Known validation/permission failures show safe errors and preserve the form.
+Network/timeouts/5xx or malformed success responses after sending POST have an
+uncertain outcome: submission stays disabled and Check task list closes the form
+and reloads the server list. It does not resubmit. Preflight failures occur before
+POST and are not marked as a potentially saved task. Requests time out after
+15 seconds; cancellation of read requests does not cancel a shared Auth renewal.
+
+Manager/Admin manual check: open `/tasks`, create a future-dated task for an
+eligible team member, confirm its pending status in the refreshed list, then
+reload the page. The assigned employee should see that task after signing in.
+Live success still requires the test accounts/onboarding described above.
 
 Manual local check: sign in, open `http://localhost:5173/tasks`, compare its rows
 with `http://localhost:5173/api/tasks`, refresh and try filters. An account with
