@@ -4,8 +4,39 @@ The backend implements task input validation, internal permission checks, task
 creation with an initial assignment, filtered/paginated listing, individual
 lookup, status updates, editing with reassignment and deletion with related rows.
 `GET /api/tasks` is connected to these services using the authentication cookie.
-Other task HTTP operations and the frontend connection are subsequent steps. The
-task screen still uses presentation data; live workflow testing remains pending.
+The task screen reads this endpoint with filters and cursor pagination. Other
+task HTTP operations and corresponding write controls are subsequent steps.
+
+## Connected task screen
+
+`/tasks` uses `src/services/taskApi.js` and `useTaskList.js`. It does not read,
+write or merge `officeflow:tasks` in localStorage. API errors never fall back to
+seed tasks. The UI maps all four database statuses/priorities to readable labels,
+shows every assignee on shared tasks, handles unassigned work and preserves
+calendar dates without timezone conversion.
+
+Search is debounced by 300 ms; filters run on the server and reset to the first
+page. Next/previous navigation uses a history of returned `beforeId` cursors and
+fetches each page afresh. Counts describe the displayed page, not a global total.
+Refresh/retry returns to the first page with the same filters. The assignee
+dropdown contains people observed in authorized pages, not a full employee
+directory; free-text search can still find any visible task/assignee by name.
+
+Changing filters clears old rows immediately and aborts obsolete reads. Late
+responses are ignored. An account or role change remounts the list and clears
+rows, cursors and known assignees. No task data is persisted in browser storage.
+Each task GET has a 15-second timeout. A 401 reuses the existing serialized Auth
+session restoration/renewal, then retries that GET once. A failed renewal offers
+sign-in; 400/403/429/503 and network errors are surfaced without automatic retry.
+Cancelling a list request does not cancel a shared refresh already in progress.
+
+This checkpoint is read only: create/edit/delete/status controls do not simulate
+writes to database tasks. Dashboard and navbar task summaries still use separate
+presentation records until their own data integration is completed.
+
+Manual local check: sign in, open `http://localhost:5173/tasks`, compare its rows
+with `http://localhost:5173/api/tasks`, refresh and try filters. An account with
+no assigned/visible tasks should see the empty-state message, not demo records.
 
 ## Connected HTTP endpoint: list tasks
 

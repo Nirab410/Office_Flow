@@ -14,10 +14,23 @@ and once per minute in visible tabs. A 401 triggers one refresh attempt; request
 that change cookies are serialized within a tab. Logout failures stay visible for
 retry. No automatic login/logout retry occurs, and requests time out after 15 seconds.
 
-Business screens still use local presentation records until their feature APIs
-are integrated. They do not yet save tasks, leave, room bookings or other records
-to the shared database. Keep confidential documents and sensitive employee data
-out of this presentation state. Live account profiles are currently read only.
+The Task Management screen now reads authenticated database tasks through
+`taskApi.js` and `useTaskList.js`. It replaces browser demo task records with real
+loading, empty and error states. Task writes are not connected yet, so the screen
+has no local create/edit/delete/status simulation. Other business screens and
+dashboard/navbar task summaries still use presentation records. Keep confidential
+documents and sensitive employee data out of presentation state. Live account
+profiles are currently read only.
+
+Task filters are server-side and reset cursor pagination. Search waits 300 ms
+after typing. Every request is abortable and task GETs time out after 15 seconds.
+Late responses cannot replace a newer filter or account's rows. A 401 uses the
+shared Auth renewal queue and retries the GET once. Other errors stay visible
+with retry/sign-in actions; API failures do not load demo records. Page state and
+known assignee options reset when the signed-in identity or role changes.
+Assignee options come from viewed task pages; a full employee directory remains
+a separate integration step. Task dates remain calendar strings, shared tasks
+show all assignees, and counts refer to the current page only.
 
 ## State contract
 

@@ -8,9 +8,9 @@ Task validation, permissions, creation, reading, status updates, editing and del
 documented in [`tasks/README.md`](tasks/README.md). Task writes use transactions;
 reads apply current role/assignment restrictions in SQL with filters and bounded
 pagination. Editing supports atomic reassignment while preserving co-assignees.
-Core task service methods and `GET /api/tasks` are implemented. The task screen,
-remaining task HTTP operations and live workflow verification are the following
-integration steps; see the task README for the current endpoint contract.
+Core task service methods, `GET /api/tasks` and task-screen database listing are
+implemented. Task writes and their screen actions are the following integration
+steps; see the task README for the current endpoint contract.
 
 Leave validation, permissions, calendar calculations, submission, review and reads are
 documented in [`leave/README.md`](leave/README.md). Submission checks active
@@ -38,8 +38,9 @@ token pair after the same access checks. Logout revokes the current session.
 Registration is connected through `POST /api/auth/register` and the React sign-up
 screen. Login, session checks, refresh and logout now have HTTP endpoints and
 React integration. Task listing is available through `GET /api/tasks`. Other task
-operations, leave, room and other business APIs remain later steps; their current
-frontend screens still use presentation data.
+operations, leave, room and other business APIs remain later steps. The task
+screen reads database records; other business screens and dashboard/notification
+summaries still use presentation data.
 
 The previous custom password-hashing implementation has been removed. Application
 code must not hash passwords before sending them to Supabase or insert credentials

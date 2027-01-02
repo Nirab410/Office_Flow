@@ -21,6 +21,7 @@ export function statusVariant(status) {
     'To Do': 'secondary',
     'In Progress': 'primary',
     Completed: 'success',
+    Cancelled: 'secondary',
     Pending: 'warning',
     Approved: 'success',
     Rejected: 'danger',
@@ -37,5 +38,5 @@ export function statusVariant(status) {
  * @returns {string} Bootstrap variant name, 'secondary' when unrecognised.
  */
 export function priorityVariant(priority) {
-  return { Low: 'success', Medium: 'warning', High: 'danger' }[priority] ?? 'secondary';
+  return { Low: 'success', Medium: 'warning', High: 'danger', Urgent: 'danger' }[priority] ?? 'secondary';
 }

@@ -8,14 +8,19 @@ import { fireEvent, render, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './main.jsx';
 import { authApi } from './services/authApi.js';
+import { taskApi } from './services/taskApi.js';
 
 vi.mock('./services/authApi.js', () => ({ authApi: { loadSession: vi.fn(), login: vi.fn(), logout: vi.fn() } }));
+vi.mock('./services/taskApi.js', async importOriginal => ({
+  ...await importOriginal(), taskApi: { listTasks: vi.fn() },
+}));
 let verifiedUser;
 beforeEach(() => {
   verifiedUser = null;
   vi.resetAllMocks();
   authApi.loadSession.mockImplementation(async () => verifiedUser);
   authApi.logout.mockImplementation(async () => { verifiedUser = null; return { message: 'Signed out.' }; });
+  taskApi.listTasks.mockResolvedValue({ tasks: [], pagination: { limit: 20, hasMore: false, nextBeforeId: null } });
 });
 
 /**
@@ -26,6 +31,18 @@ function demoSession() {
 }
 
 describe('OfficeFlow integration', () => {
+  it('loads database task records through the authenticated task route', async () => {
+    demoSession();
+    taskApi.listTasks.mockResolvedValue({ tasks: [{ id: 9, title: 'Server route task', description: 'From the task API',
+      priority: 'high', status: 'pending', dueDate: '2027-01-05', assignees: [{ id: 'employee-1', name: 'Ayesha' }] }],
+    pagination: { limit: 20, hasMore: false, nextBeforeId: null } });
+    window.history.replaceState({}, '', '/tasks');
+    render(<App />);
+    expect(await screen.findByText('Server route task')).toBeInTheDocument();
+    expect(window.location.pathname).toBe('/tasks');
+    expect(taskApi.listTasks).toHaveBeenCalled();
+    expect(screen.queryByText('Prepare monthly report')).not.toBeInTheDocument();
+  });
   it.each([
     ['admin', '/users', 'User Management'], ['admin', '/settings', 'System Settings'],
     ['admin', '/employees', 'Employee Directory'], ['admin', '/analytics', 'Analytics'],
