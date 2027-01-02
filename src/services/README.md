@@ -17,8 +17,9 @@ retry. No automatic login/logout retry occurs, and requests time out after 15 se
 The Task Management screen now reads authenticated database tasks through
 `taskApi.js` and `useTaskList.js`. It replaces browser demo task records with real
 loading, empty and error states. Manager/Admin accounts can also create and assign
-tasks using `CreateTaskModal.jsx` and the eligible-assignee API. Editing, deletion
-and status actions are still pending; no local write simulation is used. Other business screens and
+tasks using `CreateTaskModal.jsx` and the eligible-assignee API. `TaskStatusEditor.jsx`
+saves authorized status changes through the status PATCH endpoint. Editing and
+deletion are still pending; no local write simulation is used. Other business screens and
 dashboard/navbar task summaries still use presentation records. Keep confidential
 documents and sensitive employee data out of presentation state. Live account
 profiles are currently read only.
@@ -42,6 +43,16 @@ are blocked. Confirmed creation resets filters and refetches the first task page
 POST is never automatically replayed. An uncertain network/timeout/server result
 disables resubmission and offers Check task list to refresh before trying again.
 No task or credential data is stored in browser storage by this flow.
+
+Assigned employees can save To Do/In Progress/Completed statuses on non-cancelled
+tasks. Managers/admins can additionally cancel/reopen tasks; HR sees badges only.
+Before PATCH, authentication is checked/renewed and the account identity is
+compared with the row's owner. Only `{ status }` is sent. Saving blocks repeated
+submission and never replays PATCH, including after 401. On success the latest
+filters are retained and the first page is fetched again, even if a different
+filter read was already pending. Timeout/network/server/malformed results offer
+Check task list before resubmission. Late outcomes cannot affect another
+account's UI. Server-side locks and fresh role/assignment checks enforce access.
 
 ## State contract
 

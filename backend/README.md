@@ -9,8 +9,9 @@ documented in [`tasks/README.md`](tasks/README.md). Task writes use transactions
 reads apply current role/assignment restrictions in SQL with filters and bounded
 pagination. Editing supports atomic reassignment while preserving co-assignees.
 Core task service methods, `GET /api/tasks`, `POST /api/tasks`, an eligible-assignee
-endpoint, task-screen database listing and the Create task form are implemented.
-Editing, deletion and status actions are the following steps; see the task README.
+endpoint, task-screen database listing, the Create task form and authorized status
+changes through `PATCH /api/tasks/:taskId/status` are implemented. Editing and
+deletion HTTP/frontend integration are the following steps; see the task README.
 
 Leave validation, permissions, calendar calculations, submission, review and reads are
 documented in [`leave/README.md`](leave/README.md). Submission checks active
@@ -37,7 +38,7 @@ database session state and current application access. Session refresh renews th
 token pair after the same access checks. Logout revokes the current session.
 Registration is connected through `POST /api/auth/register` and the React sign-up
 screen. Login, session checks, refresh and logout now have HTTP endpoints and
-React integration. Task listing, creation and eligible-assignee HTTP endpoints
+React integration. Task listing, creation, status and eligible-assignee HTTP endpoints
 are implemented. Other task operations, leave, room and other business APIs remain later steps. The task
 screen reads database records; other business screens and dashboard/notification
 summaries still use presentation data.

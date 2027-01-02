@@ -44,15 +44,26 @@ function publicTaskList(result) {
   }
 }
 
-function createTaskRouter({ tasks, allowedOrigins = LOCAL_FRONTEND_ORIGINS, createLimit = 30 } = {}) {
-  if (!tasks || ['listTasks', 'listTaskAssignees', 'createTask'].some(method => typeof tasks[method] !== 'function')) {
-    throw new TypeError('Task listing, assignee and creation services are required.');
+function publicTaskResult(result) {
+  try { return { task: toPublicTask(result?.task) }; }
+  catch (cause) { throw unavailable(cause); }
+}
+
+function createTaskRouter({ tasks, allowedOrigins = LOCAL_FRONTEND_ORIGINS, createLimit = 30, statusLimit = 60 } = {}) {
+  if (!tasks || ['listTasks', 'listTaskAssignees', 'createTask', 'updateTaskStatus'].some(method => typeof tasks[method] !== 'function')) {
+    throw new TypeError('Task listing, assignee, creation and status services are required.');
   }
   if (!Number.isInteger(createLimit) || createLimit < 1) throw new TypeError('A positive task creation limit is required.');
+  if (!Number.isInteger(statusLimit) || statusLimit < 1) throw new TypeError('A positive task status limit is required.');
   const browserJson = requireBrowserJson(allowedOrigins);
   const limiter = rateLimit({ limit: createLimit, windowMs: 15 * 60 * 1000, standardHeaders: true, legacyHeaders: false,
     handler(_req, _res, next) {
       next(new AppError(ERROR_CODES.RATE_LIMITED, 'Too many task creation attempts. Please try again later.'));
+    },
+  });
+  const statusLimiter = rateLimit({ limit: statusLimit, windowMs: 15 * 60 * 1000, standardHeaders: true, legacyHeaders: false,
+    handler(_req, _res, next) {
+      next(new AppError(ERROR_CODES.RATE_LIMITED, 'Too many task status attempts. Please try again later.'));
     },
   });
   const router = express.Router();
@@ -61,10 +72,11 @@ function createTaskRouter({ tasks, allowedOrigins = LOCAL_FRONTEND_ORIGINS, crea
   });
   router.post('/tasks', browserJson, limiter, async (req, res) => {
     const result = await tasks.createTask(req.cookies?.[ACCESS_COOKIE], req.body);
-    let task;
-    try { task = toPublicTask(result?.task); }
-    catch (cause) { throw unavailable(cause); }
-    res.status(201).json({ task });
+    res.status(201).json(publicTaskResult(result));
+  });
+  router.patch('/tasks/:taskId/status', browserJson, statusLimiter, async (req, res) => {
+    const result = await tasks.updateTaskStatus(req.cookies?.[ACCESS_COOKIE], req.params.taskId, req.body);
+    res.json(publicTaskResult(result));
   });
   router.get('/tasks', async (req, res) => {
     // No token, actor, role or visibility scope is accepted from query/body/headers.

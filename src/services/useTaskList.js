@@ -59,9 +59,14 @@ export function useTaskList() {
     else setRefresh(previous => previous + 1);
   }
   function resetFilters() { setSearch(''); setQuery(initialQuery()); }
+  function refreshAfterMutation() {
+    // Use the latest filters even if the user changed them while a write was in flight.
+    setQuery(previous => ({ ...previous, cursors: [] }));
+    setRefresh(previous => previous + 1);
+  }
 
   return { query, search, setSearch, updateFilter, assignees, loading,
     tasks: current?.page?.tasks ?? [], pagination: current?.page?.pagination,
     error: current?.error, pageNumber: query.cursors.length + 1,
-    nextPage: () => changePage(true), previousPage: () => changePage(false), reload, resetFilters };
+    nextPage: () => changePage(true), previousPage: () => changePage(false), reload, resetFilters, refreshAfterMutation };
 }

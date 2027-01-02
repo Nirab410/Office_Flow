@@ -38,9 +38,9 @@ describe('server-backed task screen', () => {
     expect(screen.queryByRole('button', { name: /Edit |Delete / })).not.toBeInTheDocument();
   });
 
-  it('renders multiple assignees, database labels and calendar dates with read-only statuses', async () => {
+  it('renders multiple assignees, database labels and calendar dates with read-only statuses for HR', async () => {
     taskApi.listTasks.mockResolvedValue(page([task(9, { status: 'cancelled', priority: 'urgent' })]));
-    renderPage();
+    renderPage({ ...user, role: 'hr' });
     const row = (await screen.findByText('Database task 9')).closest('tr');
     expect(within(row).getByText('Ayesha')).toBeInTheDocument();
     expect(within(row).getByText('Hasan')).toBeInTheDocument();

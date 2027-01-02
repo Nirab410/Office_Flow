@@ -65,12 +65,15 @@ export function createTaskApi({ client = createApiClient('/api'), authentication
     signal?.addEventListener('abort', abort, { once: true });
     let timedOut = false;
     const timer = setTimeout(() => { timedOut = true; controller.abort(); }, 15_000);
-    try { return method === 'GET' ? await client.get(path, { signal: controller.signal })
-      : await client.post(path, body, { signal: controller.signal }); }
+    try {
+      if (method === 'GET') return await client.get(path, { signal: controller.signal });
+      if (method === 'PATCH') return await client.patch(path, body, { signal: controller.signal });
+      return await client.post(path, body, { signal: controller.signal });
+    }
     catch (error) {
       if (timedOut && !signal?.aborted) {
         throw new ApiError(method === 'GET' ? 'Loading tasks took too long. Please try again.'
-          : 'Task creation took too long. Check the task list before trying again.', { code: 'TIMEOUT' });
+          : 'Saving the task took too long. Check the task list before trying again.', { code: 'TIMEOUT' });
       }
       throw error;
     } finally {
@@ -134,6 +137,36 @@ export function createTaskApi({ client = createApiClient('/api'), authentication
       } catch (error) {
         const safe = error instanceof ApiError ? new ApiError(error.message, error)
           : new ApiError('Task creation could not be confirmed. Please check the task list.', { code: 'REQUEST_FAILED' });
+        safe.outcomeUnknown = sent && (safe.code === 'INVALID_RESPONSE'
+          || ![400, 401, 403, 404, 409, 413, 415, 422, 429].includes(safe.status));
+        throw safe;
+      }
+    },
+    async updateTaskStatus(taskId, status, { expectedUserId } = {}) {
+      let sent = false;
+      try {
+        // Check/renew before the write; a failed PATCH is never automatically replayed.
+        const user = await authentication.loadSession();
+        if (!user || (expectedUserId && user.id !== expectedUserId)) {
+          throw new ApiError('Your session has changed. Please sign in again.', { code: 'UNAUTHENTICATED', status: 401 });
+        }
+        if (!['employee', 'manager', 'admin'].includes(user.role)) {
+          throw new ApiError('Your account cannot change task status.', { code: 'FORBIDDEN', status: 403 });
+        }
+        if (!Number.isInteger(taskId) || taskId < 1 || taskId > 2147483647 || !Object.hasOwn(TASK_STATUS_LABELS, status)) {
+          throw new ApiError('Choose a valid task and status.', { code: 'VALIDATION_ERROR', status: 400 });
+        }
+        if (user.role === 'employee' && status === 'cancelled') {
+          throw new ApiError('Only a manager or administrator can cancel tasks.', { code: 'FORBIDDEN', status: 403 });
+        }
+        sent = true;
+        const result = await request('PATCH', '/tasks/' + taskId + '/status', { status });
+        const task = readTaskPage({ tasks: [result?.task], pagination: { limit: 1, hasMore: false, nextBeforeId: null } }, 1).tasks[0];
+        if (task.id !== taskId || task.status !== status) throw invalidResponse();
+        return task;
+      } catch (error) {
+        const safe = error instanceof ApiError ? new ApiError(error.message, error)
+          : new ApiError('The status change could not be confirmed. Please check the task list.', { code: 'REQUEST_FAILED' });
         safe.outcomeUnknown = sent && (safe.code === 'INVALID_RESPONSE'
           || ![400, 401, 403, 404, 409, 413, 415, 422, 429].includes(safe.status));
         throw safe;

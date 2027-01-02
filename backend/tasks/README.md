@@ -6,8 +6,49 @@ lookup, status updates, editing with reassignment and deletion with related rows
 `GET /api/tasks` is connected to these services using the authentication cookie.
 The task screen reads this endpoint with filters and cursor pagination.
 `POST /api/tasks` and `GET /api/tasks/assignees` now support creation/assignment.
-The Create task form is connected for Manager/Admin accounts. Editing, deletion
-and status controls are subsequent screen integration steps.
+The Create task form is connected for Manager/Admin accounts. Status changes are
+connected through `PATCH /api/tasks/:taskId/status` and the row's Save control.
+Editing and deletion are subsequent HTTP/screen integration steps.
+
+## Connected status changes
+
+`PATCH /api/tasks/:taskId/status` accepts JSON `{ status }`, uses the authenticated
+cookie and existing `updateTaskStatus` transaction, and returns HTTP 200 `{ task }`
+after COMMIT. Only status is changed; claimed roles, assignments and other task
+fields cannot change authorization or task details. Missing/hidden tasks return
+404, invalid IDs/status return 400, expired credentials return 401, denied
+actions return 403, and dependency failures return safe 503.
+
+Employees can move assigned tasks between To Do, In Progress and Completed,
+including reopening completed work. They cannot cancel work or modify cancelled
+tasks. Managers/admins can also cancel/reopen workspace tasks. HR is read only.
+The current database role, assignments and stored status are rechecked under
+transaction locks. Repeating an allowed current status performs no UPDATE.
+
+The route uses the same JSON/Origin guard as creation, with a separate in-memory
+limit of 60 attempts per IP per 15 minutes (429 plus Retry-After). The frontend
+checks/renews the session before PATCH and checks that the identity still matches
+the row. It sends only `{ status }`, blocks duplicate saves, and never retries a
+PATCH automatically. A confirmed save reloads page one with the latest filters;
+a task may leave that filtered list. Late reads cannot overwrite this refresh.
+
+Timeout/network/5xx/malformed results after sending have an uncertain outcome.
+Check task list fetches the database state before another attempt. If the row
+disappeared during saving, an uncertain result is still shown above the table.
+Account/role changes discard the old owner's UI callbacks. No browser task
+records are written. Existing transaction locks serialize concurrent changes;
+there is no client-supplied version check, so a later allowed change may win.
+
+Manual check requires a real assigned task: sign in as its employee, choose In
+Progress and Save, reload, then choose Completed and Save. Verify the saved status
+after reload. HR should see badges; a Manager/Admin test account can additionally
+test cancellation and reopening. These live account checks remain pending until
+the database teammate supplies the accounts/task. Automated checks use fake
+sessions/stores, including permissions, rollback and HTTP errors.
+
+```sh
+node --test backend/test/api-task-status.test.cjs
+```
 
 ## Connected creation and eligible team members
 
@@ -48,8 +89,8 @@ onboarded team member, set up by the database teammate. The current Employee
 account can verify that the assignment directory is denied at
 `http://localhost:5173/api/tasks/assignees` while ordinary task listing still works.
 No schema migration, credential change or automatic role change is part of this
-checkpoint. Employee and HR screens remain read only; Manager/Admin screens can
-open the connected creation form.
+checkpoint. HR remains read only. Employees can update eligible assigned-task
+statuses; Manager/Admin screens can open the connected creation form.
 
 ```sh
 node --test backend/test/api-task-creation.test.cjs
@@ -78,8 +119,8 @@ session restoration/renewal, then retries that GET once. A failed renewal offers
 sign-in; 400/403/429/503 and network errors are surfaced without automatic retry.
 Cancelling a list request does not cancel a shared refresh already in progress.
 
-Managers/admins can create tasks using the connected form below. Editing,
-deletion and status controls do not yet perform writes. Dashboard and navbar
+Managers/admins can create tasks using the connected form below. Authorized
+status controls save through the API; editing and deletion are pending. Dashboard and navbar
 task summaries still use separate presentation records until their integration.
 
 ### Create task form and save outcomes

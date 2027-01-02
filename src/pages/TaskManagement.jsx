@@ -1,21 +1,36 @@
-/** Task Management lists database tasks and lets authorized managers create and assign work. */
-import { useState } from 'react';
+/** Database task listing, creation and authorized status changes. */
+import { useEffect, useRef, useState } from 'react';
 import { ClipboardList, Filter, Plus, RefreshCw, Search } from 'lucide-react';
 import { toast } from 'react-toastify';
 import { Alert, Badge, Button, Card, Col, Form, Row, Spinner, Table } from 'react-bootstrap';
 import { useAuth } from '../context/AuthContext.jsx';
-import { priorityVariant, statusVariant } from '../services/badgeVariants.js';
+import { priorityVariant } from '../services/badgeVariants.js';
 import { ApiError } from '../services/apiClient.js';
 import { TASK_PRIORITY_LABELS, TASK_STATUS_LABELS } from '../services/taskApi.js';
 import { useTaskList } from '../services/useTaskList.js';
 import CreateTaskModal from '../components/CreateTaskModal.jsx';
+import TaskStatusEditor from '../components/TaskStatusEditor.jsx';
 
 function TaskList({ user }) {
   const list = useTaskList();
   const [creating, setCreating] = useState(false);
+  const [statusWarning, setStatusWarning] = useState(null);
+  const mounted = useRef(false);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const canManage = ['manager', 'admin'].includes(user.role);
   function checkList() { setCreating(false); list.resetFilters(); }
   function created() { checkList(); toast.success('Task created and assigned.'); }
+  function checkStatusList() {
+    if (!mounted.current) return;
+    setStatusWarning(null);
+    list.refreshAfterMutation();
+  }
+  function statusUncertain(error) { if (mounted.current) setStatusWarning(error.message); }
+  function statusSaved() {
+    if (!mounted.current) return;
+    list.refreshAfterMutation();
+    toast.success('Task status updated.');
+  }
   const fields = list.error instanceof ApiError ? list.error.fieldErrors : {};
   const hasFilters = ['search', 'status', 'priority', 'assigneeId'].some(field => Boolean(list.query[field]));
   const sessionEnded = list.error?.status === 401;
@@ -89,6 +104,9 @@ function TaskList({ user }) {
       </Card.Body>
     </Card>
 
+    {statusWarning && <Alert variant="warning">
+      <p>{statusWarning}</p><Button size="sm" onClick={checkStatusList}>Check task list</Button>
+    </Alert>}
     <Card className="border-0 shadow-sm">
       <Card.Header className="d-flex align-items-center justify-content-between bg-white border-0 p-4 pb-2">
         <div><h2 className="h5 mb-1">Tasks</h2>
@@ -106,13 +124,13 @@ function TaskList({ user }) {
             <thead className="table-light"><tr><th className="ps-4">Task</th><th>Assignee</th><th>Priority</th><th>Due date</th><th>Status</th></tr></thead>
             <tbody>{list.tasks.map(task => {
               const priority = TASK_PRIORITY_LABELS[task.priority];
-              const status = TASK_STATUS_LABELS[task.status];
               return <tr key={task.id}>
                 <td className="ps-4"><div className="fw-semibold">{task.title}</div><div className="text-secondary small">{task.description}</div></td>
                 <td>{task.assignees.length ? task.assignees.map(person => <div key={person.id}>{person.name}</div>) : <span className="text-secondary">Unassigned</span>}</td>
                 <td><Badge bg={priorityVariant(priority)} text={priority === 'Medium' ? 'dark' : undefined}>{priority}</Badge></td>
                 <td>{task.dueDate ? <time dateTime={task.dueDate}>{task.dueDate}</time> : <span className="text-secondary">Not set</span>}</td>
-                <td><Badge bg={statusVariant(status)}>{status}</Badge></td>
+                <td><TaskStatusEditor key={task.id + ':' + task.status} task={task} user={user}
+                  onSaved={statusSaved} onCheckList={checkStatusList} onUncertain={statusUncertain} /></td>
               </tr>;
             })}</tbody>
           </Table>
