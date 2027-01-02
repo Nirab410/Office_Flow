@@ -18,8 +18,9 @@ The Task Management screen now reads authenticated database tasks through
 `taskApi.js` and `useTaskList.js`. It replaces browser demo task records with real
 loading, empty and error states. Manager/Admin accounts can also create and assign
 tasks using `CreateTaskModal.jsx` and the eligible-assignee API. `TaskStatusEditor.jsx`
-saves authorized status changes through the status PATCH endpoint. Editing and
-deletion are still pending; no local write simulation is used. Other business screens and
+saves authorized status changes through the status PATCH endpoint. Managers/admins
+can edit/reassign through `EditTaskModal.jsx`; deletion is still pending. No local
+write simulation is used. Other business screens and
 dashboard/navbar task summaries still use presentation records. Keep confidential
 documents and sensitive employee data out of presentation state. Live account
 profiles are currently read only.
@@ -53,6 +54,18 @@ filters are retained and the first page is fetched again, even if a different
 filter read was already pending. Timeout/network/server/malformed results offer
 Check task list before resubmission. Late outcomes cannot affect another
 account's UI. Server-side locks and fresh role/assignment checks enforce access.
+
+Editing opens an abortable single-task GET before showing the latest details.
+`TaskFormModal.jsx` shares fields/validation between Create and Edit. Current
+assignees remain available beyond the directory's current page/search; the server
+rechecks their eligibility. Shared tasks have an explicit replacement choice,
+and no pointer plus an already assigned target keeps all assignments. Existing
+overdue dates can be retained; a different past date is rejected. Before PATCH,
+the session/user is checked, and only task fields plus an optional replacement
+pointer are sent. Saving blocks duplicates and closing. Success refetches page
+one with the latest filters. A 409 requires reloading current assignments, while
+an uncertain save offers Check task list without replaying the request. Closing
+or switching account/role discards stale lookup results and save callbacks.
 
 ## State contract
 

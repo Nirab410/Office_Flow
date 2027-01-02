@@ -10,6 +10,18 @@ function invalidResponse(message = 'We could not read the task list. Please try 
   return new ApiError(message, { code: 'INVALID_RESPONSE' });
 }
 
+function readSingleTask(result, taskId) {
+  const task = readTaskPage({ tasks: [result?.task], pagination: { limit: 1, hasMore: false, nextBeforeId: null } }, 1).tasks[0];
+  if (task.id !== taskId) throw invalidResponse();
+  return task;
+}
+
+function requireTaskId(taskId) {
+  if (!Number.isInteger(taskId) || taskId < 1 || taskId > 2147483647) {
+    throw new ApiError('Choose a valid task.', { code: 'VALIDATION_ERROR', status: 400 });
+  }
+}
+
 function readTaskPage(result, limit) {
   const { tasks, pagination } = result ?? {};
   if (!Array.isArray(tasks) || pagination?.limit !== limit || tasks.length > limit
@@ -117,6 +129,36 @@ export function createTaskApi({ client = createApiClient('/api'), authentication
       const result = await read('/tasks/assignees?' + query, signal);
       assertNotAborted(signal);
       return readAssigneePage(result, limit, afterId);
+    },
+    async getTask(taskId, { signal } = {}) {
+      requireTaskId(taskId);
+      const result = await read('/tasks/' + taskId, signal);
+      assertNotAborted(signal);
+      return readSingleTask(result, taskId);
+    },
+    async updateTask(taskId, input, { expectedUserId } = {}) {
+      let sent = false;
+      try {
+        const user = await authentication.loadSession();
+        if (!user || (expectedUserId && user.id !== expectedUserId)) {
+          throw new ApiError('Your session has changed. Please sign in again.', { code: 'UNAUTHENTICATED', status: 401 });
+        }
+        if (!['manager', 'admin'].includes(user.role)) {
+          throw new ApiError('Your account cannot edit tasks.', { code: 'FORBIDDEN', status: 403 });
+        }
+        requireTaskId(taskId);
+        const body = { title: input.title.trim(), description: input.description.trim(),
+          assigneeId: input.assigneeId, priority: input.priority, dueDate: input.dueDate };
+        if (input.replaceAssigneeId) body.replaceAssigneeId = input.replaceAssigneeId;
+        sent = true;
+        return readSingleTask(await request('PATCH', '/tasks/' + taskId, body), taskId);
+      } catch (error) {
+        const safe = error instanceof ApiError ? new ApiError(error.message, error)
+          : new ApiError('The task edit could not be confirmed. Please check the task list.', { code: 'REQUEST_FAILED' });
+        safe.outcomeUnknown = sent && (safe.code === 'INVALID_RESPONSE'
+          || ![400, 401, 403, 404, 409, 413, 415, 422, 429].includes(safe.status));
+        throw safe;
+      }
     },
     async createTask(input, { expectedUserId } = {}) {
       let sent = false;

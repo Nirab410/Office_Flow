@@ -35,7 +35,8 @@ describe('server-backed task screen', () => {
     expect(localStorage.getItem('officeflow:tasks')).toBe(before);
     expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain('Database task 9');
     expect(taskApi.listTasks).toHaveBeenCalledWith(expect.objectContaining({ limit: 20 }), expect.objectContaining({ signal: expect.any(AbortSignal) }));
-    expect(screen.queryByRole('button', { name: /Edit |Delete / })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Edit Database task 9' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Delete / })).not.toBeInTheDocument();
   });
 
   it('renders multiple assignees, database labels and calendar dates with read-only statuses for HR', async () => {

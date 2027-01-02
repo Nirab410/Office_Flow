@@ -8,7 +8,63 @@ The task screen reads this endpoint with filters and cursor pagination.
 `POST /api/tasks` and `GET /api/tasks/assignees` now support creation/assignment.
 The Create task form is connected for Manager/Admin accounts. Status changes are
 connected through `PATCH /api/tasks/:taskId/status` and the row's Save control.
-Editing and deletion are subsequent HTTP/screen integration steps.
+Lookup and editing/reassignment are connected through `GET /api/tasks/:taskId`
+and `PATCH /api/tasks/:taskId`. Deletion is the next HTTP/screen integration step.
+
+## Connected task lookup and editing
+
+`GET /api/tasks/:taskId` returns HTTP 200 `{ task }` using the same verified-cookie
+and database role/assignment scope as listing. Employees can read assigned tasks;
+Manager/Admin/HR can read workspace tasks. Missing and out-of-scope tasks return
+the same 404. The literal `/tasks/assignees` route is registered before this
+parameter route. Responses expose only the shared public-task allowlist.
+
+`PATCH /api/tasks/:taskId` accepts the complete JSON form `{ title, description,
+assigneeId, priority, dueDate }` and optional `replaceAssigneeId`. It calls the
+existing transactional editing service and returns HTTP 200 `{ task }` after
+COMMIT. Only Manager/Admin accounts can edit; Employee and HR requests are denied
+even if the body claims a management role. The server rechecks the current actor,
+task and target assignee under locks. Status, creator, start date and audit data
+are preserved. Missing tasks return 404; invalid fields or ineligible assignees
+return 400; stale/ambiguous replacement choices return 409; authentication/access
+errors return 401/403; dependency failures return safe 503.
+
+Editing uses the existing JSON/Origin guard and a separate in-memory limiter of
+30 attempts per IP per 15 minutes (429 with Retry-After). Details and assignment
+changes roll back together. COMMIT failures can have an uncertain outcome, so a
+failed PATCH is never automatically replayed.
+
+Managers/admins open Edit from a task row. `EditTaskModal.jsx` loads the latest
+task with an abortable GET before mounting `TaskFormModal.jsx`, whose fields and
+validation are shared with creation. The directory still loads only while the
+form is open. Existing assignees remain selectable even if outside the current
+directory page/search; their eligibility is checked by the server on save.
+
+For a shared task, retaining a current assignee with no replacement pointer keeps
+all assignments. Selecting someone new requires choosing the specific existing
+assignee to replace; other co-assignees remain. A single-assignee task uses the
+service's normal replacement behavior. An existing overdue date can be kept;
+a new date must be today or later in Dhaka. The locked server task supplies the
+authoritative date/start-date checks.
+
+The session is checked/renewed and compared with the form's user ID before PATCH.
+Saving blocks duplicate submissions and normal closing. Confirmed success closes
+the modal and fetches page one using the latest filters. A 409 requires Reload
+task to fetch/review assignments before another save. An uncertain network,
+timeout, server or malformed response disables saving and offers Check task list.
+Closed lookup responses and old-account callbacks are ignored. There is no
+client version check: a later permitted edit can overwrite earlier detail edits.
+
+Automated HTTP and React checks use fake sessions/stores. Live editing still
+needs a Manager/Admin account and an active onboarded assignee. Manual check:
+edit a title and priority, Save changes, then reload to confirm persistence.
+Reassign to a prepared employee and verify visibility with both accounts.
+For shared work, verify the untouched co-assignee remains. No schema, environment
+or automatic role changes are required by this integration.
+
+```sh
+node --test backend/test/api-task-editing.test.cjs
+```
 
 ## Connected status changes
 
@@ -119,8 +175,8 @@ session restoration/renewal, then retries that GET once. A failed renewal offers
 sign-in; 400/403/429/503 and network errors are surfaced without automatic retry.
 Cancelling a list request does not cancel a shared refresh already in progress.
 
-Managers/admins can create tasks using the connected form below. Authorized
-status controls save through the API; editing and deletion are pending. Dashboard and navbar
+Managers/admins can create and edit tasks using the connected forms. Authorized
+status controls save through the API; deletion is pending. Dashboard and navbar
 task summaries still use separate presentation records until their integration.
 
 ### Create task form and save outcomes
@@ -423,9 +479,9 @@ Reassignment preserves other users' assignments:
 
 An ambiguous replacement or a `replaceAssigneeId` that is no longer assigned
 produces `CONFLICT` (409). Refresh the task/assignment choices before submitting
-again. No task details or assignment rows are changed on this error. The current
-single-assignee demo form needs no extra field for ordinary single-assignee tasks;
-a shared-task interface must provide the explicit replacement choice when needed.
+again. No task details or assignment rows are changed on this error. The connected
+editing form provides the explicit replacement choice for shared tasks; ordinary
+single-assignee tasks use the existing implicit replacement behavior.
 
 The service updates only title, description, priority, due date and the database
 update timestamp, removes only the selected old assignment, and creates any new

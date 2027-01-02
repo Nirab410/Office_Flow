@@ -49,12 +49,13 @@ function publicTaskResult(result) {
   catch (cause) { throw unavailable(cause); }
 }
 
-function createTaskRouter({ tasks, allowedOrigins = LOCAL_FRONTEND_ORIGINS, createLimit = 30, statusLimit = 60 } = {}) {
-  if (!tasks || ['listTasks', 'listTaskAssignees', 'createTask', 'updateTaskStatus'].some(method => typeof tasks[method] !== 'function')) {
-    throw new TypeError('Task listing, assignee, creation and status services are required.');
+function createTaskRouter({ tasks, allowedOrigins = LOCAL_FRONTEND_ORIGINS, createLimit = 30, statusLimit = 60, editLimit = 30 } = {}) {
+  if (!tasks || ['listTasks', 'getTask', 'listTaskAssignees', 'createTask', 'updateTaskStatus', 'updateTask'].some(method => typeof tasks[method] !== 'function')) {
+    throw new TypeError('Task listing, lookup, assignee, creation, status and editing services are required.');
   }
   if (!Number.isInteger(createLimit) || createLimit < 1) throw new TypeError('A positive task creation limit is required.');
   if (!Number.isInteger(statusLimit) || statusLimit < 1) throw new TypeError('A positive task status limit is required.');
+  if (!Number.isInteger(editLimit) || editLimit < 1) throw new TypeError('A positive task editing limit is required.');
   const browserJson = requireBrowserJson(allowedOrigins);
   const limiter = rateLimit({ limit: createLimit, windowMs: 15 * 60 * 1000, standardHeaders: true, legacyHeaders: false,
     handler(_req, _res, next) {
@@ -64,6 +65,11 @@ function createTaskRouter({ tasks, allowedOrigins = LOCAL_FRONTEND_ORIGINS, crea
   const statusLimiter = rateLimit({ limit: statusLimit, windowMs: 15 * 60 * 1000, standardHeaders: true, legacyHeaders: false,
     handler(_req, _res, next) {
       next(new AppError(ERROR_CODES.RATE_LIMITED, 'Too many task status attempts. Please try again later.'));
+    },
+  });
+  const editLimiter = rateLimit({ limit: editLimit, windowMs: 15 * 60 * 1000, standardHeaders: true, legacyHeaders: false,
+    handler(_req, _res, next) {
+      next(new AppError(ERROR_CODES.RATE_LIMITED, 'Too many task editing attempts. Please try again later.'));
     },
   });
   const router = express.Router();
@@ -77,6 +83,13 @@ function createTaskRouter({ tasks, allowedOrigins = LOCAL_FRONTEND_ORIGINS, crea
   router.patch('/tasks/:taskId/status', browserJson, statusLimiter, async (req, res) => {
     const result = await tasks.updateTaskStatus(req.cookies?.[ACCESS_COOKIE], req.params.taskId, req.body);
     res.json(publicTaskResult(result));
+  });
+  router.patch('/tasks/:taskId', browserJson, editLimiter, async (req, res) => {
+    const result = await tasks.updateTask(req.cookies?.[ACCESS_COOKIE], req.params.taskId, req.body);
+    res.json(publicTaskResult(result));
+  });
+  router.get('/tasks/:taskId', async (req, res) => {
+    res.json(publicTaskResult(await tasks.getTask(req.cookies?.[ACCESS_COOKIE], req.params.taskId)));
   });
   router.get('/tasks', async (req, res) => {
     // No token, actor, role or visibility scope is accepted from query/body/headers.

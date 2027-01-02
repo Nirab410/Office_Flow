@@ -1,4 +1,4 @@
-/** Database task listing, creation and authorized status changes. */
+/** Database task listing, creation, editing/reassignment and authorized status changes. */
 import { useEffect, useRef, useState } from 'react';
 import { ClipboardList, Filter, Plus, RefreshCw, Search } from 'lucide-react';
 import { toast } from 'react-toastify';
@@ -10,16 +10,24 @@ import { TASK_PRIORITY_LABELS, TASK_STATUS_LABELS } from '../services/taskApi.js
 import { useTaskList } from '../services/useTaskList.js';
 import CreateTaskModal from '../components/CreateTaskModal.jsx';
 import TaskStatusEditor from '../components/TaskStatusEditor.jsx';
+import EditTaskModal from '../components/EditTaskModal.jsx';
 
 function TaskList({ user }) {
   const list = useTaskList();
   const [creating, setCreating] = useState(false);
+  const [editingId, setEditingId] = useState(null);
   const [statusWarning, setStatusWarning] = useState(null);
   const mounted = useRef(false);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const canManage = ['manager', 'admin'].includes(user.role);
   function checkList() { setCreating(false); list.resetFilters(); }
   function created() { checkList(); toast.success('Task created and assigned.'); }
+  function checkEditedList() { setEditingId(null); list.refreshAfterMutation(); }
+  function edited() {
+    if (!mounted.current) return;
+    checkEditedList();
+    toast.success('Task details updated.');
+  }
   function checkStatusList() {
     if (!mounted.current) return;
     setStatusWarning(null);
@@ -46,7 +54,7 @@ function TaskList({ user }) {
         <Button variant="outline-primary" disabled={list.loading} onClick={list.reload}>
           <RefreshCw size={17} aria-hidden="true" /> <span className="ms-1">Refresh tasks</span>
         </Button>
-        {canManage && <Button onClick={() => setCreating(true)}><Plus size={17} aria-hidden="true" /> <span className="ms-1">Create task</span></Button>}
+        {canManage && <Button onClick={() => { setEditingId(null); setCreating(true); }}><Plus size={17} aria-hidden="true" /> <span className="ms-1">Create task</span></Button>}
       </div>
     </div>
 
@@ -121,7 +129,7 @@ function TaskList({ user }) {
           {sessionEnded ? <a className="btn btn-primary" href="/login">Sign in again</a> : <Button onClick={list.reload}>Try again</Button>}
         </Alert> : list.tasks.length ? <div className="table-responsive">
           <Table className="mb-0 align-middle" hover>
-            <thead className="table-light"><tr><th className="ps-4">Task</th><th>Assignee</th><th>Priority</th><th>Due date</th><th>Status</th></tr></thead>
+            <thead className="table-light"><tr><th className="ps-4">Task</th><th>Assignee</th><th>Priority</th><th>Due date</th><th>Status</th>{canManage && <th>Actions</th>}</tr></thead>
             <tbody>{list.tasks.map(task => {
               const priority = TASK_PRIORITY_LABELS[task.priority];
               return <tr key={task.id}>
@@ -131,6 +139,8 @@ function TaskList({ user }) {
                 <td>{task.dueDate ? <time dateTime={task.dueDate}>{task.dueDate}</time> : <span className="text-secondary">Not set</span>}</td>
                 <td><TaskStatusEditor key={task.id + ':' + task.status} task={task} user={user}
                   onSaved={statusSaved} onCheckList={checkStatusList} onUncertain={statusUncertain} /></td>
+                {canManage && <td><Button size="sm" variant="outline-primary" aria-label={'Edit ' + task.title}
+                  onClick={() => { setCreating(false); setEditingId(task.id); }}>Edit</Button></td>}
               </tr>;
             })}</tbody>
           </Table>
@@ -145,6 +155,8 @@ function TaskList({ user }) {
       </Card.Footer>
     </Card>
     {creating && canManage && <CreateTaskModal userId={user.id} onHide={() => setCreating(false)} onCreated={created} onCheckList={checkList} />}
+    {editingId !== null && canManage && <EditTaskModal key={editingId} taskId={editingId} userId={user.id}
+      onHide={() => setEditingId(null)} onSaved={edited} onCheckList={checkEditedList} />}
   </>;
 }
 
