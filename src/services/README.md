@@ -21,7 +21,9 @@ tasks using `CreateTaskModal.jsx` and the eligible-assignee API. `TaskStatusEdit
 saves authorized status changes through the status PATCH endpoint. Managers/admins
 can edit/reassign through `EditTaskModal.jsx` and confirm permanent deletion through
 `DeleteTaskModal.jsx`. No local
-write simulation is used. Other business screens and
+write simulation is used. The Leave screen also reads authenticated request
+history and yearly personal balances, with submission/review integration pending.
+Other business screens and
 dashboard/navbar task summaries still use presentation records. Keep confidential
 documents and sensitive employee data out of presentation state. Live account
 profiles are currently read only.
@@ -77,6 +79,16 @@ filters. DELETE is never replayed automatically. An uncertain outcome or 404
 requires checking the list; closing that dialog also refreshes. A 404 does not
 show a success toast. Old-account/role callbacks are ignored. Employee and HR
 accounts have no deletion control; the backend enforces the same restriction.
+
+`leaveApi.js` and `useLeaveData.js` load request pages and personal balances
+independently. Filters/cursors affect history, while the balance-year form affects
+only the summary. Balances are server amounts, including fractions and explicit
+unpaid null quotas; filtered requests never determine the balance cards. Missing
+employee links show a balance error while history stays usable. Reads time out
+after 15 seconds, renew once on 401, and abort/ignore stale responses. Workspace
+state resets on identity/role changes. The Leave screen no longer reads/writes
+demo collections, simulates delays or performs local application/review actions.
+Those write controls return when their API integration is complete.
 
 ## State contract
 

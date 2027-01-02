@@ -2,8 +2,62 @@
 
 The backend implements validation, internal permissions, calendar calculations
 and transactional submission/approval/rejection, scoped request reads and yearly
-balance summaries. API routes and frontend integration remain pending. The
-frontend still uses demo data.
+balance summaries. `GET /api/leaves` and `GET /api/leaves/balances` and the Leave
+screen now read database records. Submission/review routes and screen actions are
+the next integration steps; no local write simulation remains on this screen.
+
+## Connected HTTP reads and screen
+
+`createLeaveApiService` composes the existing service/repository using the same
+cached pool owned by authentication. The repository is created lazily after
+session/role/input checks; importing the router or anonymous requests do not load
+credentials. Shutdown remains owned by the authentication pool lifecycle.
+
+`GET /api/leaves` reads `officeflow_access`, accepts the existing list filters
+described below, and returns HTTP 200 `{ leaves, pagination }`. Employees receive
+only their own requests, and Manager/HR/Admin roles can view workspace requests.
+The current database profile/role is rechecked inside the transaction. Incoming
+role/scope claims cannot widen access; employee filters can only narrow it.
+
+`GET /api/leaves/balances?year=2027` returns the signed-in user's summary,
+regardless of review privileges or incoming owner fields. Omit year to use the
+current Dhaka year. Fractions remain numbers, zero quotas remain zero, and only
+Unpaid Leave has null total/remaining amounts. Missing employee links return 403;
+history can still load independently. Public responses exclude internal employee
+and type IDs, diagnostics and other private columns. Day counts are recomputed
+from dates and review timestamps are ISO strings. Responses are not cached.
+
+`LeaveManagement.jsx` now uses `leaveApi.js` and `useLeaveData.js`. Personal
+balances load independently of request history and never derive usage from a
+filtered page. Status/type filters run on the server, reset pagination and clear
+obsolete rows. Type options come from configured personal balance types and
+viewed requests. Next/previous uses descending request-ID cursors. Counts describe
+the current page. Changing the balance year reloads only that summary. Refresh
+loads page one with existing filters and reloads personal balances.
+
+Reads have a 15-second timeout. A 401 uses the shared Auth renewal service then
+retries that GET once; other errors are shown with retry/sign-in actions. Old
+filter/year/account results are aborted/ignored, and an account/role change
+resets the workspace. No leave records, defaults or credentials are read from
+or persisted to browser storage. Other screens and dashboard/navbar summaries
+still use their separate presentation records.
+
+This read checkpoint exposes no leave POST/PATCH route and shows no application
+or review actions. Those controls will return when their real write APIs are
+connected. No schema, environment, account or role changes are made here.
+
+Manual local check: sign in, visit the Leave page and compare it with
+`http://localhost:5173/api/leaves` and
+`http://localhost:5173/api/leaves/balances?year=2027` in the same browser. An empty
+history is valid. A missing employee link gives a personal-balance setup error,
+not fabricated zero allowances. Manager/HR need prepared accounts for live
+workspace checks. Raw API URLs do not renew an expired session; reopen the app
+and sign in if required. Automated checks use fake sessions/stores and no live
+database or environment files.
+
+```sh
+node --test backend/test/api-leave-reading.test.cjs
+```
 
 ## API teammate: submit leave
 
